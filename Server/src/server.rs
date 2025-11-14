@@ -1,10 +1,11 @@
 use std::sync::Arc;
-use tokio::io;
 use tokio::io::AsyncReadExt;
 use tokio::spawn;
 use tokio::net;
 use tokio::sync::Mutex;
 use crate::database::Database;
+use crate::messageSIR_DESIR;
+use crate::messageSIR_DESIR::{LoginOkMassage, Messages};
 
 const ADDRESS: &str = "127.0.0.1:38550";
 
@@ -20,13 +21,13 @@ impl Server {
 	
 	pub async fn start(&self) {
 		
-		let listener = tokio::net::TcpListener::bind(ADDRESS).await.unwrap();
+		let listener = net::TcpListener::bind(ADDRESS).await.unwrap();
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let server = self.clone();
 			spawn(async move {
 				if let Err(e) = server.handle_connection(stream).await {
-					eprintln!("{:?}", e);
+					eprintln!("{e:?}");
 				}
 			});
 		}
@@ -34,19 +35,34 @@ impl Server {
 	}
 	
 	async fn handle_connection(&self, mut conn: net::TcpStream) -> tokio::io::Result<()> {
-		let mut buffer = vec![0u8 ; 1024];
+		const SIZE: usize = size_of::<usize>();
+		let mut buffer = vec![0u8 ; SIZE];
+		conn.read_exact(&mut buffer).await?;
+		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
+		let mut buffer = vec![0u8; message_size];
 		loop {
 			let size = conn.read(&mut buffer).await?;
 			if size == 0 { break; }
-			match std::str::from_utf8(&buffer[..size]) {
-				Ok(s) => {println!("got message from user: {}", s);
-					if s.contains("username:")
-					{
-						let username = s.replace("username:", "").trim().to_string();
-						println!("user exists: {:?}", self.database.lock().await.does_user_exist(&username));
+			let message = messageSIR_DESIR::deserialize_message(buffer.clone());
+			if let Messages::LoginReq(login) = message
+			{
+				let username = login.username;
+				let password = login.password;
+				println!("try login with: {username}{password}");
+				let check = self.database.lock().await.does_user_exist(&username);
+				println!("user exists: {:?}", check);
+				if let Ok(booly) = check {
+					if booly {
+						let message = Messages::LoginOk(LoginOkMassage{token:"account exists".parse().unwrap() });
+						println!("{:?}", messageSIR_DESIR::serialize_message(&message));
 					}
 				}
-				Err(_) => {println!("{:?}",&buffer[..size]);}
+				else {
+					println!{"error in database"};
+				}
+			}
+			else {
+			println!("{:?}",&buffer[..size]);
 			}
 		}
 		Ok(())
