@@ -39,7 +39,12 @@ impl Server {
 		let mut buffer = vec![0u8 ; SIZE];
 		conn.read_exact(&mut buffer).await?;
 		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
-		let mut buffer = vec![0u8; message_size];
+		if message_size <= 1<<30 as usize {
+			buffer = vec![0u8; message_size];
+		}
+		else {
+			buffer = vec![0u8; 2048];
+		}
 		loop {
 			let size = conn.read(&mut buffer).await?;
 			if size == 0 { break; }
