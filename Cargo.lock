@@ -7,6 +7,13 @@ name = "BeerSheva-202-OniChat"
 version = "0.1.0"
 
 [[package]]
+name = "Client"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "Server"
 version = "0.1.0"
 dependencies = [
