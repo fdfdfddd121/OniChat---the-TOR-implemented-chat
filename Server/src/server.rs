@@ -33,7 +33,7 @@ impl Server {
 		}
 		
 	}
-	
+
 	async fn handle_connection(&self, mut conn: net::TcpStream) -> tokio::io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
 		let mut buffer = vec![0u8 ; SIZE];
@@ -53,7 +53,12 @@ impl Server {
 			{
 				let username = login.username;
 				let password = login.password;
-				println!("try login with: {username}{password}");
+				println!("try login with: {username} {password}");
+
+				// if u want to check if the user exist (add the user)
+				// let db = Database::new();
+				// db.add_user(username.as_str(), password.as_str()).unwrap();
+
 				let check = self.database.lock().await.does_user_exist(&username);
 				println!("user exists: {:?}", check);
 				if let Ok(booly) = check {
