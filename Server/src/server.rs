@@ -1,44 +1,111 @@
-use tokio::io;
+use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::spawn;
 use tokio::net;
+use tokio::sync::Mutex;
+use crate::database::Database;
+use crate::messageSIR_DESIR;
+use crate::messageSIR_DESIR::{LoginOkMassage, Messages};
+
 const ADDRESS: &str = "127.0.0.1:38550";
 
 #[derive(Clone)]
 pub struct Server {
+	database: Arc<Mutex<Database>>,
 }
 
 impl Server {
 	pub fn new() -> Self {
-		Self{}
+		Self { database: Arc::from(Mutex::new(Database::new())) }
 	}
-	
+
 	pub async fn start(&self) {
-		
-		let listener = tokio::net::TcpListener::bind(ADDRESS).await.unwrap();
+		let listener = net::TcpListener::bind(ADDRESS).await.unwrap();
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let server = self.clone();
 			spawn(async move {
 				if let Err(e) = server.handle_connection(stream).await {
-					eprintln!("{:?}", e);
+					eprintln!("{e:?}");
 				}
 			});
 		}
-		
 	}
-	
+
 	async fn handle_connection(&self, mut conn: net::TcpStream) -> tokio::io::Result<()> {
-		let mut buffer = vec![0u8 ; 1024];
+		const SIZE: usize = size_of::<usize>();
+		let mut buffer = vec![0u8; SIZE];
+		conn.read_exact(&mut buffer).await?;
+		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
+		if message_size <= 1 << 30 as usize {
+			buffer = vec![0u8; message_size];
+		} else {
+			buffer = vec![0u8; 2048];
+		}
 		loop {
 			let size = conn.read(&mut buffer).await?;
 			if size == 0 { break; }
-			
-			match std::str::from_utf8(&buffer[..size]) {
-				Ok(s) => {println!("got message from user: {}", s);}
-				Err(_) => {println!("{:?}",&buffer[..size]);}
+			let message = messageSIR_DESIR::deserialize_message(buffer.clone());
+			if let Messages::LoginReq(login) = message
+			{
+				let username = login.username;
+				let password = login.password;
+				println!("try login with: {username} {password}");
+
+				// if u want to check if the user exist (add the user)
+				// let db = Database::new();
+				// db.add_user(username.as_str(), password.as_str()).unwrap();
+
+				if(self.validate_user(&username, &password))
+				{
+					let check = self.database.lock().await.does_user_exist(&username);
+					println!("user exists: {:?}", check);
+					if let Ok(booly) = check
+					{
+						if booly
+						{
+							let message = Messages::LoginOk(LoginOkMassage { token: "account exists".parse().unwrap() });
+							println!("{:?}", messageSIR_DESIR::serialize_message(&message));
+						}
+					}
+					else
+					{
+						println! {"error in database"};
+					}
+				}
+
+			}
+			else
+			{
+				println!("{:?}", &buffer[..size]);
 			}
 		}
 		Ok(())
+	}
+
+	pub fn validate_user(&self, username: &str, password: &str) -> bool
+	{
+		if username.is_empty()
+		{
+			println!("Username cannot be empty");
+			return false;
+		}
+
+		if password.is_empty()
+		{
+			println!("Password cannot be empty");
+			return false;
+		}
+
+		if password.len() < 4 {
+			println!("Password too short");
+			return false;
+		}
+		if username.len() > 20 {
+			println!("Username too long");
+			return false;
+		}
+
+		true
 	}
 }
