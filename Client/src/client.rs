@@ -1,7 +1,11 @@
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+
+
 pub const LOGIN_REQ: u8 = 1;
+pub const LOGIN_OK: u8 = 2;
+pub const LOGIN_DENY: u8 = 3;
 
 pub struct Client;
 
@@ -41,6 +45,7 @@ impl Client {
                     // send the message to the server
                     let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
                     stream.write_all(&final_message).await?;
+                    self.answer_from_server(&mut stream).await?;
                 }
 
                 2 => {
@@ -78,5 +83,18 @@ impl Client {
         final_message.extend_from_slice(&message); // add the message
 
         final_message // return the final message
+    }
+
+    pub async fn answer_from_server(&self, stream: &mut TcpStream) -> tokio::io::Result<()>
+    {
+        let mut buffer = vec![0u8; 1024];
+        let size = stream.read(&mut buffer).await?;
+
+        if size > 0
+        {
+            let msg = String::from_utf8_lossy(&buffer[9..size]);
+            println!("Answer from server: {}", msg);
+        }
+        Ok(())
     }
 }

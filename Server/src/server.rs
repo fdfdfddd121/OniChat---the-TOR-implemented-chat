@@ -1,11 +1,11 @@
 use std::sync::Arc;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::spawn;
 use tokio::net;
 use tokio::sync::Mutex;
 use crate::database::Database;
 use crate::messageSIR_DESIR;
-use crate::messageSIR_DESIR::{LoginOkMassage, Messages};
+use crate::messageSIR_DESIR::{LoginDenyMassage, LoginOkMassage, Messages};
 
 const ADDRESS: &str = "127.0.0.1:38550";
 
@@ -56,22 +56,58 @@ impl Server {
 				// let db = Database::new();
 				// db.add_user(username.as_str(), password.as_str()).unwrap();
 
-				if(self.validate_user(&username, &password))
+				let mut res =  String::new();
+				if(self.validate_user(&username, &password, &mut res))
 				{
-					let check = self.database.lock().await.does_user_exist(&username);
+					let mut check = self.database.lock().await.does_user_exist(&username);
 					println!("user exists: {:?}", check);
 					if let Ok(booly) = check
 					{
 						if booly
 						{
-							let message = Messages::LoginOk(LoginOkMassage { token: "account exists".parse().unwrap() });
-							println!("{:?}", messageSIR_DESIR::serialize_message(&message));
+
+							check = self.database.lock().await.does_password_exist(&username, &password);
+
+							if let Ok(booly) = check
+							{
+								if booly
+								{
+									let message = Messages::LoginOk(LoginOkMassage { token: "login successful".to_string()});
+									let serialized_message = messageSIR_DESIR::serialize_message(&message);
+									conn.write_all(&serialized_message).await?;
+								}
+								else
+								{
+									let message = Messages::LoginDeny(LoginDenyMassage {error: "login failed".to_string()});
+									let serialized_message = messageSIR_DESIR::serialize_message(&message);
+									conn.write_all(&serialized_message).await?;
+								}
+							}
+							else
+							{
+								println! {"error in database"};
+							}
+
+
 						}
+						else
+						{
+							let message = Messages::LoginDeny(LoginDenyMassage {error: "user doesn't exists".to_string()});
+							let serialized_message = messageSIR_DESIR::serialize_message(&message);
+							conn.write_all(&serialized_message).await?;
+						}
+
 					}
 					else
 					{
 						println! {"error in database"};
 					}
+				}
+				else
+				{
+					let message = Messages::LoginDeny(LoginDenyMassage {error: res});
+					let serialized_message = messageSIR_DESIR::serialize_message(&message);
+					conn.write_all(&serialized_message).await?;
 				}
 
 			}
@@ -83,26 +119,30 @@ impl Server {
 		Ok(())
 	}
 
-	pub fn validate_user(&self, username: &str, password: &str) -> bool
+	pub fn validate_user(&self, username: &str, password: &str, res: &mut String) -> bool
 	{
 		if username.is_empty()
 		{
 			println!("Username cannot be empty");
+			*res = "Username cannot be empty".to_string();
 			return false;
 		}
 
 		if password.is_empty()
 		{
 			println!("Password cannot be empty");
+			*res = "Password cannot be empty".to_string();
 			return false;
 		}
 
 		if password.len() < 4 {
 			println!("Password too short");
+			*res = "Password too short".to_string();
 			return false;
 		}
 		if username.len() > 20 {
 			println!("Username too long");
+			*res = "Username too long".to_string();
 			return false;
 		}
 
