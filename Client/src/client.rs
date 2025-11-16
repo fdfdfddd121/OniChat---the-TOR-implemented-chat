@@ -1,7 +1,8 @@
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-
+use crate::messageSIR_DESIR;
+use crate::messageSIR_DESIR::{LoginDenyMassage, LoginOkMassage, LoginReqMassage, Messages};
 
 pub const LOGIN_REQ: u8 = 1;
 pub const LOGIN_OK: u8 = 2;
@@ -40,7 +41,7 @@ impl Client {
                     std::io::stdin().read_line(&mut password)?;
                     let password = password.trim();
 
-                    let final_message = self.create_login_message(&username, &password); // get the final message
+                    let final_message = self.create_login_message(username.to_string(), password.to_string()); // get the final message
 
                     // send the message to the server
                     let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
@@ -64,25 +65,12 @@ impl Client {
         Ok(())
     }
 
-    pub fn create_login_message(&self, username: &str, password: &str) -> Vec<u8>
+    pub fn create_login_message(&self, username: String, password: String) -> Vec<u8>
     {
-        let user_bytes = username.as_bytes(); // converter to bytes
-        let pass_bytes = password.as_bytes(); // converter to bytes
+        let message = Messages::LoginReq(LoginReqMassage { username, password });
+        let serialized_message = messageSIR_DESIR::serialize_message(&message);
 
-        let mut message = Vec::new();
-        message.push(user_bytes.len() as u8); // add the len of the username bytes
-        message.push(pass_bytes.len() as u8); // add the len of the password bytes
-        message.extend_from_slice(user_bytes); // add the username bytes
-        message.extend_from_slice(pass_bytes); // add the password bytes
-
-        //[size of all the message, req, len of the username bytes, len of the password bytes, username bytes, password bytes]
-        let mut final_message = Vec::new();
-        let size_bytes = (message.len() + 1).to_be_bytes(); // the size of all the message (+1 for the req)
-        final_message.extend_from_slice(&size_bytes); // add the size bytes
-        final_message.push(LOGIN_REQ); // add the LOGIN_REQ
-        final_message.extend_from_slice(&message); // add the message
-
-        final_message // return the final message
+        serialized_message // return the final message
     }
 
     pub async fn answer_from_server(&self, stream: &mut TcpStream) -> tokio::io::Result<()>
@@ -90,9 +78,24 @@ impl Client {
         let mut buffer = vec![0u8; 1024];
         let size = stream.read(&mut buffer).await?;
 
+
         if size > 0
         {
-            let msg = String::from_utf8_lossy(&buffer[9..size]);
+            let message = messageSIR_DESIR::deserialize_message(buffer[..size].to_vec());
+            let mut msg = String::new();
+            println!("Raw buffer: {:?}", &buffer[..size]);
+            if let Messages::LoginOk(login) = message
+            {
+                msg = login.token;
+            }
+            else if let Messages::LoginDeny(login) = message
+            {
+                msg = login.error;
+            }
+            else
+            {
+                msg = "Something went wrong with the server".to_string();
+            }
             println!("Answer from server: {}", msg);
         }
         Ok(())

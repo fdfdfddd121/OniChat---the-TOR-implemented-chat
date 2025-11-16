@@ -44,44 +44,48 @@ impl LoginDenyMassage {
 	}
 }
 
-pub fn deserialize_message(message: Vec<u8>) -> Messages
-{
-	const HEADER_SIZE: usize = 3;
-	const HEADER_CODE_IDX : usize = 0;
-	let header_code = message[HEADER_CODE_IDX];
+pub fn deserialize_message(message: Vec<u8>) -> Messages {
+	const HEADER_IDX: usize = 8;
+
+	let header_code = message[HEADER_IDX];
+
 	match header_code {
 		message_codes::LOGIN_REQ => {
-			const HEADER_NAME_SIZE_IDX : usize = 1;
-			const HEADER_PASS_SIZE_IDX : usize = 2;
-			let user_size = message[HEADER_NAME_SIZE_IDX] as usize;
-			let pass_size = message[HEADER_PASS_SIZE_IDX] as usize;
-			let username = String::from_utf8(message[HEADER_SIZE..user_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e| {
+			// עבור LOGIN_REQ, נניח שהאורך של שם המשתמש והסיסמה נשמר ב־byte 9 ו־10
+			let user_size = message[HEADER_IDX + 1] as usize;
+			let pass_size = message[HEADER_IDX + 2] as usize;
+
+			let username = String::from_utf8(
+				message[HEADER_IDX + 3..HEADER_IDX + 3 + user_size].to_vec()
+			).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
-			let password = String::from_utf8(message[user_size+HEADER_SIZE..pass_size+user_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e|{
+
+			let password = String::from_utf8(
+				message[HEADER_IDX + 3 + user_size..HEADER_IDX + 3 + user_size + pass_size].to_vec()
+			).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
+
 			Messages::LoginReq(LoginReqMassage::new(username, password))
 		},
 		message_codes::LOGIN_DENY => {
-			let message = String::from_utf8(message[HEADER_SIZE..].to_vec()).unwrap_or_else(|e|{
+			let error_msg = String::from_utf8(message[HEADER_IDX + 1..].to_vec()).unwrap_or_else(|e|{
 				println!("{e:?}");
 				String::new()
 			});
-			Messages::LoginDeny(LoginDenyMassage::new(message))
+			Messages::LoginDeny(LoginDenyMassage::new(error_msg))
 		},
-		message_codes::LOGIN_OK =>{
-			let token = String::from_utf8(message[HEADER_SIZE..].to_vec()).unwrap_or_else(|e|{
+		message_codes::LOGIN_OK => {
+			let token = String::from_utf8(message[HEADER_IDX + 1..].to_vec()).unwrap_or_else(|e|{
 				println!("{e:?}");
 				String::new()
 			});
 			Messages::LoginOk(LoginOkMassage::new(token))
 		},
-		_ => {
-			Messages::NotAMessage
-		}
+		_ => Messages::NotAMessage,
 	}
 }
 
