@@ -51,7 +51,7 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages {
 
 	match header_code {
 		message_codes::LOGIN_REQ => {
-			// עבור LOGIN_REQ, נניח שהאורך של שם המשתמש והסיסמה נשמר ב־byte 9 ו־10
+
 			let user_size = message[HEADER_IDX + 1] as usize;
 			let pass_size = message[HEADER_IDX + 2] as usize;
 
