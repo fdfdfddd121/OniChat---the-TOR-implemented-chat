@@ -5,7 +5,7 @@ use tokio::net;
 use tokio::sync::Mutex;
 use crate::database::Database;
 use crate::messageSIR_DESIR;
-use crate::messageSIR_DESIR::{LoginDenyMassage, LoginOkMassage, Messages};
+use crate::messageSIR_DESIR::{LoginDenyMassage, LoginOkMassage, Messages, SignupDenyMassage};
 
 const ADDRESS: &str = "127.0.0.1:38550";
 
@@ -52,47 +52,73 @@ impl Server {
 				let password = login.password;
 				println!("try login with: {username} {password}");
 
-				// if u want to check if the user exist (add the user)
-				// let db = Database::new();
-				// db.add_user(username.as_str(), password.as_str()).unwrap();
-
-				let mut res =  String::new();
-				if(self.validate_user(&username, &password, &mut res))
+				let mut check = self.database.lock().await.does_user_exist(&username);
+				println!("user exists: {:?}", check);
+				if let Ok(booly) = check
 				{
-					let mut check = self.database.lock().await.does_user_exist(&username);
-					println!("user exists: {:?}", check);
-					if let Ok(booly) = check
+					if booly
 					{
-						if booly
+
+						check = self.database.lock().await.does_password_exist(&username, &password);
+
+						if let Ok(booly) = check
 						{
-
-							check = self.database.lock().await.does_password_exist(&username, &password);
-
-							if let Ok(booly) = check
+							if booly
 							{
-								if booly
-								{
-									let message = Messages::LoginOk(LoginOkMassage { token: "login successful".to_string()});
-									let serialized_message = messageSIR_DESIR::serialize_message(&message);
-									conn.write_all(&serialized_message).await?;
-								}
-								else
-								{
-									let message = Messages::LoginDeny(LoginDenyMassage {error: "login failed".to_string()});
-									let serialized_message = messageSIR_DESIR::serialize_message(&message);
-									conn.write_all(&serialized_message).await?;
-								}
+								let message = Messages::LoginOk(LoginOkMassage { token: "login successful".to_string()});
+								let serialized_message = messageSIR_DESIR::serialize_message(&message);
+								conn.write_all(&serialized_message).await?;
 							}
 							else
 							{
-								println! {"error in database"};
+								let message = Messages::LoginDeny(LoginDenyMassage {error: "login failed".to_string()});
+								let serialized_message = messageSIR_DESIR::serialize_message(&message);
+								conn.write_all(&serialized_message).await?;
 							}
-
-
 						}
 						else
 						{
-							let message = Messages::LoginDeny(LoginDenyMassage {error: "user doesn't exists".to_string()});
+							println! {"error in database"};
+						}
+
+
+					}
+					else
+					{
+						let message = Messages::LoginDeny(LoginDenyMassage {error: "user doesn't exists".to_string()});
+						let serialized_message = messageSIR_DESIR::serialize_message(&message);
+						conn.write_all(&serialized_message).await?;
+					}
+
+				}
+				else
+				{
+					println! {"error in database"};
+				}
+
+			}
+
+			else if let Messages::SignupReq(signup) = message
+			{
+				let username = signup.username;
+				let password = signup.password;
+				let password_confirmation = signup.password_confirmation;
+				println!("try signup with: {username} {password} {password_confirmation}");
+
+				let mut res =  String::new();
+				if self.validate_signup(&username, &password, &password_confirmation, &mut res)
+				{
+					let mut check = self.database.lock().await.does_user_exist(&username);
+					println!("user already exists: {:?}", check);
+					if let Ok(booly) = check
+					{
+						if !booly
+						{
+							// need to continue (add the user to the db)
+						}
+						else
+						{
+							let message = Messages::SignupDeny(SignupDenyMassage {error: "user already exists".to_string()});
 							let serialized_message = messageSIR_DESIR::serialize_message(&message);
 							conn.write_all(&serialized_message).await?;
 						}
@@ -105,12 +131,13 @@ impl Server {
 				}
 				else
 				{
-					let message = Messages::LoginDeny(LoginDenyMassage {error: res});
+					let message = Messages::SignupDeny(SignupDenyMassage {error: res});
 					let serialized_message = messageSIR_DESIR::serialize_message(&message);
 					conn.write_all(&serialized_message).await?;
 				}
-
 			}
+
+
 			else
 			{
 				println!("{:?}", &buffer[..size]);
@@ -119,7 +146,7 @@ impl Server {
 		Ok(())
 	}
 
-	pub fn validate_user(&self, username: &str, password: &str, res: &mut String) -> bool
+	pub fn validate_signup(&self, username: &str, password: &str, password_confirmation: &str, res: &mut String) -> bool
 	{
 		if username.is_empty()
 		{
@@ -132,6 +159,13 @@ impl Server {
 		{
 			println!("Password cannot be empty");
 			*res = "Password cannot be empty".to_string();
+			return false;
+		}
+
+		if password_confirmation != password_confirmation
+		{
+			println!("Password does not match");
+			*res = "Password does not match".to_string();
 			return false;
 		}
 
@@ -148,4 +182,6 @@ impl Server {
 
 		true
 	}
+
+
 }
