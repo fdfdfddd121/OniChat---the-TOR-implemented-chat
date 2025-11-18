@@ -53,11 +53,11 @@ impl Database {
 		Ok(valid)
 	}
 
-	// pub fn add_user(&self, username: &str, password: &str) -> sqlite::Result<()> {
-	// 	let mut stmt = self.connection.prepare("INSERT INTO USERS (USERNAME, PASSWORD) VALUES (?, ?)")?;
-	// 	stmt.bind((1, username))?;
-	// 	stmt.bind((2, password))?;
-	// 	stmt.next()?;
-	// 	Ok(())
-	// }
+	pub fn add_user(&self, username: &str, password: &str) -> sqlite::Result<()> {
+		let mut statement = self.connection.prepare("INSERT INTO USERS (USERNAME, PASSWORD) VALUES (?, ?)")?;
+		statement.bind((1, username))?;
+		statement.bind((2, password))?;
+		statement.next()?;
+		Ok(())
+	}
 }
