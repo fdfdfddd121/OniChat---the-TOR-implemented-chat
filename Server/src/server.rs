@@ -115,6 +115,7 @@ impl Server {
 						if !booly
 						{
 							// need to continue (add the user to the db)
+							println!("'added' user to db and user does not exist yet");
 						}
 						else
 						{

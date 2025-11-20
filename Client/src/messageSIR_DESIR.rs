@@ -77,7 +77,7 @@ impl SignupDenyMassage
 }
 
 pub fn deserialize_message(message: Vec<u8>) -> Messages {
-	const HEADER_IDX: usize = 8;
+	const HEADER_IDX: usize = 0;
 
 	let header_code = message[HEADER_IDX];
 
@@ -159,6 +159,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 {
 	let mut serialized: Vec<u8> = Vec::new();
 	let header_code = match message {
+		Messages::NotAMessage => {
+			message_codes::TYPE_ERROR
+		},
 		Messages::LoginReq(_) => {
 			message_codes::LOGIN_REQ
 		},
@@ -167,9 +170,6 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::LoginDeny(_) => {
 			message_codes::LOGIN_DENY
-		},
-		Messages::NotAMessage => {
-			message_codes::TYPE_ERROR
 		},
 		Messages::SignupReq(_) => {
 			message_codes::SIGNUP_REQ

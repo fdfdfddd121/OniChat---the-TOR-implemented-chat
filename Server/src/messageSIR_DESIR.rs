@@ -77,7 +77,7 @@ impl SignupDenyMassage
 }
 
 pub fn deserialize_message(message: Vec<u8>) -> Messages {
-	const HEADER_IDX: usize = 8;
+	const HEADER_IDX: usize = 0;
 
 	let header_code = message[HEADER_IDX];
 
