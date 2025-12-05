@@ -11,11 +11,13 @@ pub const LOGIN_DENY: u8 = 3;
 pub struct Client;
 
 impl Client {
+
     pub fn new() -> Self {
         Self
     }
 
     pub async fn start(&self) -> io::Result<()> {
+        let mut token = String::new();
         loop {
             // menu
             println!("--- Menu ---");
@@ -46,7 +48,7 @@ impl Client {
                     // send the message to the server
                     let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
                     stream.write_all(&final_message).await?;
-                    self.answer_from_server(&mut stream).await?;
+                    self.answer_from_server(&mut stream, &mut token).await?;
                 }
 
                 2 => {
@@ -80,7 +82,7 @@ impl Client {
 	                let final_message = self.create_signup_message(username.to_string(), password.to_string(), confirm_password.to_string());
 	                let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
 	                stream.write_all(&final_message).await?;
-	                self.answer_from_server(&mut stream).await?;
+	                self.answer_from_server(&mut stream, &mut token).await?;
                 }
 
                 3 => {
@@ -109,7 +111,7 @@ impl Client {
 		serialized_message // return the final message
 	}
 	
-    pub async fn answer_from_server(&self, stream: &mut TcpStream) -> tokio::io::Result<()>
+    pub async fn answer_from_server(&self, stream: &mut TcpStream, token: &mut String,) -> tokio::io::Result<()>
     {
         let mut buffer = vec![0u8; 1024];
         let size = stream.read(&mut buffer).await?;
@@ -118,21 +120,20 @@ impl Client {
         {
 	        
             let message = deserialize_message(buffer[8..size].to_vec());
-            let mut msg = String::new();
             println!("Raw buffer: {:?}", &buffer[..size]);
             if let Messages::LoginOk(login) = message
             {
-                msg = login.token;
+                *token = login.token;
             }
             else if let Messages::LoginDeny(login) = message
             {
-                msg = login.error;
+                *token = login.error;
             }
             else
             {
-                msg = "Something went wrong with the server".to_string();
+                *token = "Something went wrong with the server".to_string();
             }
-            println!("Answer from server: {}", msg);
+            println!("Answer from server: {}", token);
         }
         Ok(())
     }

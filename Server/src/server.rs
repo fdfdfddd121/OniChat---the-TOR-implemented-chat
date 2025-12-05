@@ -79,6 +79,8 @@ impl Server {
 						let message = LoginOk(LoginOkMassage {
 							token: "login successful".to_string(),
 						});
+						let database = self.database.clone();
+						database.set_token(&username,"signup successful");
 						let serialized_message = messageSIR_DESIR::serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
 					} else {
@@ -139,6 +141,10 @@ impl Server {
 							let message = LoginOk(LoginOkMassage {
 								token: "signup successful".to_string(),
 							});
+
+							let database = self.database.clone();
+							database.set_token(&username,"signup successful");
+
 							let serialized = messageSIR_DESIR::serialize_message(&message);
 							conn.write_all(&serialized).await?;
 						} else {
