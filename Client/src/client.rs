@@ -129,6 +129,10 @@ impl Client {
             {
                 *token = login.error;
             }
+            else if let Messages::SignupDeny(login) = message
+            {
+                *token = login.error;
+            }
             else
             {
                 *token = "Something went wrong with the server".to_string();
