@@ -1,4 +1,4 @@
-
+//copy of main sir_dir
 pub mod message_codes
 {
 	pub const TYPE_ERROR: u8 = 0;

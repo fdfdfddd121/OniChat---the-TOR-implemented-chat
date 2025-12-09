@@ -23,7 +23,7 @@ impl Server {
 			database: Arc::from(Database::new()),
 		}
 	}
-	
+	//setup listening and multi thread
 	pub async fn start(&self) {
 		let listener = net::TcpListener::bind(ADDRESS).await.unwrap();
 		loop {
@@ -37,12 +37,13 @@ impl Server {
 		}
 	}
 	
+	//handles the conversation with the other side
 	async fn handle_connection(&self, mut conn: net::TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
 		let mut buffer = vec![0u8; SIZE];
 		conn.read_exact(&mut buffer).await?;
 		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
-		if message_size <= 1 << 30usize {
+		if message_size <= 1 << 30usize { //check if message is from protocol
 			buffer = vec![0u8; message_size];
 		} else {
 			buffer = vec![0u8; 2048];

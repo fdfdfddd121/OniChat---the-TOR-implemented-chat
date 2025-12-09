@@ -44,6 +44,7 @@ impl LoginDenyMassage {
 	}
 }
 
+//turns a byte vector into a message of any type
 pub fn deserialize_message(message: Vec<u8>) -> Messages
 {
 	const HEADER_SIZE: usize = 3;
@@ -85,6 +86,7 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 	}
 }
 
+//turns a message of any type into a byte vector
 pub fn serialize_message(message: &Messages) -> Vec<u8>
 {
 	let mut serialized: Vec<u8> = Vec::new();

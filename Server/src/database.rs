@@ -18,6 +18,7 @@ impl Database {
 		}
 	}
 	
+	//opens database and creating new one if missing
 	fn open() -> Pool<SqliteConnectionManager> {
 		let manager = SqliteConnectionManager::file(DATABASE_FILE);
 		let pool = r2d2::Pool::new(manager).expect("Failed to create pool.");
@@ -32,6 +33,7 @@ impl Database {
 		pool
 	}
 	
+	//checks if user exits in database according to username
 	pub fn does_user_exist(&self, username: &str) -> rusqlite::Result<bool> {
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection.prepare("SELECT ID FROM USERS WHERE USERNAME = ?1")?;
@@ -39,6 +41,7 @@ impl Database {
 		Ok(exists)
 	}
 	
+	//checks if given password is correct for given username
 	pub fn does_password_exist(&self, username: &str, password: &str) -> rusqlite::Result<bool> {
 		let connection = self.connection.get().unwrap();
 		let salt = self.get_user_salt(username)?.unwrap();
@@ -51,6 +54,8 @@ impl Database {
 		let valid = statement.exists([username, &hex::encode(hashed)])?;
 		Ok(valid)
 	}
+	
+	//gives the salt of a given username
 	pub fn get_user_salt(&self, username: &str) -> rusqlite::Result<Option<String>> {
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection.prepare("SELECT SALT FROM USERS WHERE USERNAME = ?1")?;
@@ -64,6 +69,7 @@ impl Database {
 		}
 	}
 	
+	//adds a new user to the database using username, password, and salt
 	pub fn add_user(&self, username: &str, password: &str, salt: &str) -> rusqlite::Result<bool> {
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection
@@ -71,7 +77,8 @@ impl Database {
 		statement.execute(params![username, password, salt])?;
 		Ok(true)
 	}
-
+	
+	//returns the token of a given username
 	pub fn get_token(&self, username: &str) -> rusqlite::Result<String> {
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection
@@ -79,6 +86,8 @@ impl Database {
 		let token =statement.query_row([username], |row| row.get(0))?;
 		Ok(token)
 	}
+	
+	//sets the token of a given username
 	pub fn set_token(&self, username: &str, token: &str) -> rusqlite::Result<bool> {
 		let connection = self.connection.get().unwrap();
 

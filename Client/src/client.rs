@@ -17,7 +17,8 @@ impl Client {
 	    let string = String::from("");
         Self{token: string }
     }
-
+	
+	//runs the client and gets input
     pub async fn start(&mut self) -> io::Result<()> {
         loop {
             // menu
@@ -98,6 +99,7 @@ impl Client {
         Ok(())
     }
 	
+	//creates a byte vector for a login message from a given username and password
     pub fn create_login_message(&self, username: String, password: String) -> Vec<u8>
     {
         let message = Messages::LoginReq(LoginReqMassage { username, password });
@@ -106,12 +108,14 @@ impl Client {
         serialized_message // return the final message
     }
 	
+	//creates a byte vector for a signup message from a given username, password and password confirmation
 	fn create_signup_message(&self, username: String, password: String, confirmation: String) -> Vec<u8> {
 		let message = Messages::SignupReq(SignupReqMassage{username, password, password_confirmation: confirmation});
 		let serialized_message = serialize_message(&message);
 		serialized_message // return the final message
 	}
 	
+	//prints the answer from the server
     pub async fn answer_from_server(&mut self, stream: &mut TcpStream) -> io::Result<()>
     {
         let mut buffer = vec![0u8; 1024];
