@@ -1,23 +1,24 @@
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::messageSIR_DESIR;
 use crate::messageSIR_DESIR::*;
 
 pub const LOGIN_REQ: u8 = 1;
 pub const LOGIN_OK: u8 = 2;
 pub const LOGIN_DENY: u8 = 3;
 
-pub struct Client;
+pub struct Client{
+	token: String
+}
 
 impl Client {
 
     pub fn new() -> Self {
-        Self
+	    let string = String::from("");
+        Self{token: string }
     }
 
-    pub async fn start(&self) -> io::Result<()> {
-        let mut token = String::new();
+    pub async fn start(&mut self) -> io::Result<()> {
         loop {
             // menu
             println!("--- Menu ---");
@@ -48,7 +49,7 @@ impl Client {
                     // send the message to the server
                     let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
                     stream.write_all(&final_message).await?;
-                    self.answer_from_server(&mut stream, &mut token).await?;
+                    self.answer_from_server(&mut stream).await?;
                 }
 
                 2 => {
@@ -58,7 +59,7 @@ impl Client {
 	                std::io::stdin().read_line(&mut username)?;
 	                let username = username.trim();
 	                let mut password;
-	                let mut confirm_password = String::new();
+	                let mut confirm_password;
 	                loop
 	                {
 		                println!("Enter your password:");
@@ -82,7 +83,7 @@ impl Client {
 	                let final_message = self.create_signup_message(username.to_string(), password.to_string(), confirm_password.to_string());
 	                let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
 	                stream.write_all(&final_message).await?;
-	                self.answer_from_server(&mut stream, &mut token).await?;
+	                self.answer_from_server(&mut stream).await?;
                 }
 
                 3 => {
@@ -111,7 +112,7 @@ impl Client {
 		serialized_message // return the final message
 	}
 	
-    pub async fn answer_from_server(&self, stream: &mut TcpStream, token: &mut String,) -> tokio::io::Result<()>
+    pub async fn answer_from_server(&mut self, stream: &mut TcpStream) -> io::Result<()>
     {
         let mut buffer = vec![0u8; 1024];
         let size = stream.read(&mut buffer).await?;
@@ -123,21 +124,21 @@ impl Client {
             println!("Raw buffer: {:?}", &buffer[..size]);
             if let Messages::LoginOk(login) = message
             {
-                *token = login.token;
+                self.token = login.token;
             }
             else if let Messages::LoginDeny(login) = message
             {
-                *token = login.error;
+                self.token = login.error;
             }
             else if let Messages::SignupDeny(login) = message
             {
-                *token = login.error;
+                self.token = login.error;
             }
             else
             {
-                *token = "Something went wrong with the server".to_string();
+                self.token = "Something went wrong with the server".to_string();
             }
-            println!("Answer from server: {}", token);
+            println!("Answer from server: {}", self.token);
         }
         Ok(())
     }

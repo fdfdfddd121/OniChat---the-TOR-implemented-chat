@@ -76,10 +76,10 @@ impl Server {
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					if check {
-						let message = LoginOk(LoginOkMassage {
-							token: "login successful".to_string(),
-						});
 						let database = self.database.clone();
+						let message = LoginOk(LoginOkMassage {
+							token: database.get_token(&username).unwrap(),
+						});
 						database.set_token(&username,"signup successful");
 						let serialized_message = messageSIR_DESIR::serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
@@ -138,11 +138,10 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						if check {
-							let message = LoginOk(LoginOkMassage {
-								token: "signup successful".to_string(),
-							});
-
 							let database = self.database.clone();
+							let message = LoginOk(LoginOkMassage {
+								token: database.get_token(&username).unwrap(),
+							});
 							database.set_token(&username,"signup successful");
 
 							let serialized = messageSIR_DESIR::serialize_message(&message);
