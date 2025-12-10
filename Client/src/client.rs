@@ -2,11 +2,6 @@ use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::messageSIR_DESIR::*;
-
-pub const LOGIN_REQ: u8 = 1;
-pub const LOGIN_OK: u8 = 2;
-pub const LOGIN_DENY: u8 = 3;
-
 pub struct Client{
 	token: String
 }
