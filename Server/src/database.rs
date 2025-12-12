@@ -1,4 +1,3 @@
-use std::ptr::hash;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
@@ -25,6 +24,11 @@ impl Database {
 		let connection = pool.get().unwrap();
 		
 		let query = "CREATE TABLE IF NOT EXISTS USERS (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, USERNAME TEXT NOT NULL, SALT TEXT NOT NULL, PASSWORD TEXT NOT NULL, TOKEN TEXT);";
+		let err = connection.execute(query, []);
+		if err.is_err() {
+			println!("failed to create user table");
+		}
+		let query = "CREATE TABLE IF NOT EXISTS NODES (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT NOT NULL, TYPE TEXT NOT NULL);";
 		let err = connection.execute(query, []);
 		if err.is_err() {
 			println!("failed to create user table");
@@ -96,4 +100,43 @@ impl Database {
 		statement.execute([token, username])?;
 		Ok(true)
 	}
+	
+	pub fn add_node(&self, address: &str, node_type: &str) -> rusqlite::Result<bool> {
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection
+			.prepare("INSERT INTO NODES (ADDRESS, TYPE) VALUES (?1, ?2)")?;
+		statement.execute(params![address, node_type])?;
+		Ok(true)
+	}
+	
+	pub fn remove_node(&self, address: &str) -> rusqlite::Result<bool> {
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection
+			.prepare("DELETE FROM NODES WHERE ADDRESS = ?1")?;
+		statement.execute(params![address])?;
+		Ok(true)
+	}
+	
+	pub fn clear_nodes(&self) -> rusqlite::Result<()> {
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection.prepare("DELETE FROM NODES")?;
+		statement.execute([])?;
+		let mut statement = connection.prepare("DELETE FROM sqlite_sequence WHERE name='NODES'")?;
+		statement.execute([])?;
+		Ok(())
+	}
+	
+	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(String, u8)>> {
+		let mut nodes:Vec<(String,u8)> = vec![];
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection.prepare("SELECT ADDRESS, ID FROM NODES")?;
+		let mut rows = statement.query([])?;
+		while let Some(row) = rows.next()? {
+			let address: String = row.get(0)?;
+			let id: u8 = row.get(1)?;
+			nodes.push((address,id));
+		}
+		Ok(nodes)
+	}
+	
 }

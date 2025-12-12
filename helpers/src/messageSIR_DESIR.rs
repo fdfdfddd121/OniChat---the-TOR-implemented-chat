@@ -8,8 +8,9 @@ pub mod message_codes
 	pub const SIGNUP_REQ: u8 = 4;
 	pub const SIGNUP_DENY: u8 = 5;
 	pub const ADD_NODE: u8 = 6;
-	pub const NODE_ADDED: u8 = 7;
-	pub const NODE_FAIL: u8 = 8;
+	pub const NODE_FAIL: u8 = 7;
+	pub const CHECK_NODE: u8 = 8;
+	pub const NODE_ALIVE: u8 = 9;
 }
 
 pub enum Messages
@@ -21,8 +22,9 @@ pub enum Messages
 	SignupReq(SignupReqMassage),
 	SignupDeny(SignupDenyMassage),
 	AddNode(AddNodeMessage),
-	NodeAdded(NodeAddedMessage),
 	NodeFail(NodeFailMessage),
+	CheckNode(CheckNodeMessage),
+	NodeAlive(NodeAliveMessage),
 }
 
 pub struct LoginReqMassage
@@ -89,16 +91,6 @@ impl AddNodeMessage{
 	}
 }
 
-pub struct NodeAddedMessage
-{
-}
-
-impl NodeAddedMessage {
-	pub fn new() -> NodeAddedMessage {
-		NodeAddedMessage{}
-	}
-}
-
 pub struct NodeFailMessage
 {
 	pub error: String,
@@ -106,6 +98,24 @@ pub struct NodeFailMessage
 impl NodeFailMessage {
 	pub fn new(error: String) -> NodeFailMessage {
 		NodeFailMessage{error}
+	}
+}
+
+pub struct CheckNodeMessage{
+	pub ping: u8,
+}
+impl CheckNodeMessage {
+	pub fn new(ping: u8) -> CheckNodeMessage {
+		CheckNodeMessage{ping}
+	}
+}
+
+pub struct NodeAliveMessage{
+	pub pong: u8,
+}
+impl NodeAliveMessage {
+	pub fn new(pong: u8) -> NodeAliveMessage {
+		NodeAliveMessage{pong}
 	}
 }
 
@@ -199,9 +209,6 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			});
 			Messages::AddNode(AddNodeMessage::new(address, node_type))
 		},
-		message_codes::NODE_ADDED => {
-			Messages::NodeAdded(NodeAddedMessage::new())
-		},
 		message_codes::NODE_FAIL => {
 			const HEADER_SIZE : usize = 1;
 			let message = String::from_utf8(message[HEADER_SIZE..].to_vec()).unwrap_or_else(|e|{
@@ -210,6 +217,16 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			});
 			Messages::NodeFail(NodeFailMessage::new(message))
 		},
+		message_codes::CHECK_NODE => {
+			const HEADER_SIZE : usize = 1;
+			let ping = message[HEADER_SIZE];
+			Messages::CheckNode(CheckNodeMessage::new(ping))
+		}
+		message_codes::NODE_ALIVE => {
+			const HEADER_SIZE : usize = 1;
+			let pong = message[HEADER_SIZE];
+			Messages::NodeAlive(NodeAliveMessage::new(pong))
+		}
 		_ => {
 			Messages::NotAMessage
 		}
@@ -239,11 +256,14 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::AddNode(_) => {
 			message_codes::ADD_NODE
 		},
-		Messages::NodeAdded(_) => {
-			message_codes::NODE_ADDED
-		},
 		Messages::NodeFail(_) => {
 			message_codes::NODE_FAIL
+		},
+		Messages::CheckNode(_) => {
+			message_codes::CHECK_NODE
+		},
+		Messages::NodeAlive(_) =>{
+			message_codes::NODE_ALIVE
 		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
@@ -298,11 +318,16 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			serialized.append(&mut address);
 			serialized.append(&mut node_type);
 		},
-		Messages::NodeAdded(message_spec) => {},
 		Messages::NodeFail(message_spec) => {
 			let mut error = Vec::from(&message_spec.error[..]);
 			serialized.append(&mut error);
 		},
+		Messages::CheckNode(message_spec) => {
+			serialized.push(message_spec.ping);
+		}
+		Messages::NodeAlive(message_spec) => {
+			serialized.push(message_spec.pong);
+		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();
 	serialized.splice(0..0, size.iter().cloned());

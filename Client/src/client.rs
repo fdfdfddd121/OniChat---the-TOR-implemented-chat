@@ -1,7 +1,7 @@
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::messageSIR_DESIR::*;
+use helpers::messageSIR_DESIR::*;
 pub struct Client{
 	token: String
 }
