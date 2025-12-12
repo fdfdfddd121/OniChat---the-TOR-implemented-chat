@@ -1,6 +1,4 @@
 mod client;
-mod messageSIR_DESIR;
-
 use client::Client;
 //runs the client
 #[tokio::main]

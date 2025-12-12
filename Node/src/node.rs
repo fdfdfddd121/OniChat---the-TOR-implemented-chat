@@ -1,15 +1,15 @@
 use std::io;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
 use tokio::net::TcpStream;
 use tokio::spawn;
-
-use crate::messageSIR_DESIR;
-use crate::messageSIR_DESIR::{AddNodeMessage, Messages};
-use crate::messageSIR_DESIR::Messages::NotAMessage;
+use tokio::time::timeout;
+use helpers::messageSIR_DESIR::*;
 
 const ADDRESS: &str = "127.0.0.1:38666";
 const SERVER: &str = "127.0.0.1:38550";
+
 #[derive(Clone)]
 
 pub struct Node{
@@ -21,34 +21,41 @@ impl Node {
 	pub fn new(node_type: &str) -> Node {
 		Self{node_type: node_type.to_string(), address: ADDRESS.to_string()}
 	}
-	
+	//runs the node
 	pub async fn run(self)
 	{
-		let mut connection = TcpStream::connect(SERVER).await.unwrap();
+		let mut connection = TcpStream::connect(SERVER).await.unwrap(); //add node to server and if return fail end
 		let message = AddNodeMessage{address:self.address.to_string(),node_type:self.node_type.to_string()};
-		let final_message = messageSIR_DESIR::serialize_message(&Messages::AddNode(message));
+		let final_message = serialize_message(&Messages::AddNode(message));
 		connection.write_all(&final_message).await.unwrap();
 		let mut buffer = vec![0u8; 1024];
-		let response = connection.read(&mut buffer).await.unwrap();
-		if response == 0{
+		let read = match timeout(Duration::from_secs(10), connection.read(&mut buffer)).await {
+			Ok(result) => match result {
+				Ok(size) => { size }
+				Err(e) => { 0 } },
+			Err(_) => {
+				eprintln!("Read timed out");
+				0 }
+		};
+		
+		if read == 0 {
+		} else if let Messages::NodeFail(_) = deserialize_message(Vec::from(&buffer[8..read])) {
 			return;
 		}
-		if let Messages::NodeFail(_) = messageSIR_DESIR::deserialize_message(buffer)
-		{
-			return;
-		}
+		
 		let listener = net::TcpListener::bind(self.address.to_string()).await.unwrap();
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let node = self.clone();
 			spawn(async move {
+				println!("new connection");
 				if let Err(e) = node.handle_connection(stream).await {
 					eprintln!("{e:?}");
 				}
 			});
 		}
 	}
-	
+	//handles a connection to the node
 	async fn handle_connection(&self, mut conn: TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
 		let mut buffer = vec![0u8; SIZE];
@@ -64,14 +71,19 @@ impl Node {
 			if size == 0 {
 				break;
 			}
-			let message = messageSIR_DESIR::deserialize_message(buffer.clone());
+			let message = deserialize_message(buffer.clone());
 			match message {
-				
-				
-				
+				Messages::CheckNode(checker) => { //return if alive
+					let answer_int = checker.ping;
+					println!("alive: {}", answer_int);
+					let response = Messages::NodeAlive(NodeAliveMessage::new(answer_int));
+					let response = serialize_message(&response);
+					conn.write_all(&response).await?;
+					return Ok(());
+				}
 				_ => {
-					let respond = NotAMessage;
-					conn.write_all(&*messageSIR_DESIR::serialize_message(&respond)).await;
+					let respond = Messages::NotAMessage;
+					conn.write_all(&*serialize_message(&respond)).await;
 					return Ok(());
 				}
 			}

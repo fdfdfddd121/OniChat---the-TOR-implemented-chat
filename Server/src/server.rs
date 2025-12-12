@@ -1,14 +1,18 @@
 use crate::database::Database;
-use crate::messageSIR_DESIR;
-use crate::messageSIR_DESIR::Messages::{LoginDeny, LoginOk, LoginReq, SignupDeny, SignupReq};
-use crate::messageSIR_DESIR::{LoginDenyMassage, LoginOkMassage, SignupDenyMassage};
+use helpers::messageSIR_DESIR::*;
 use rand::RngCore;
 use sha2::Digest;
 use std::io;
+use std::net::Shutdown;
 use std::sync::Arc;
+use std::thread::sleep;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
+use tokio::net::TcpStream;
 use tokio::spawn;
+use tokio::sync::{Mutex, Notify};
+use helpers::messageSIR_DESIR::Messages::CheckNode;
 
 const ADDRESS: &str = "127.0.0.1:38550";
 
@@ -23,13 +27,17 @@ impl Server {
 			database: Arc::from(Database::new()),
 		}
 	}
+
+	
 	//setup listening and multi thread
 	pub async fn start(&self) {
 		let listener = net::TcpListener::bind(ADDRESS).await.unwrap();
+		let mut server = self.clone();
+		spawn(async move { server.node_checker().await; });
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let server = self.clone();
-			spawn(async move {
+			let handle = spawn(async move {
 				if let Err(e) = server.handle_connection(stream).await {
 					eprintln!("{e:?}");
 				}
@@ -38,7 +46,7 @@ impl Server {
 	}
 	
 	//handles the conversation with the other side
-	async fn handle_connection(&self, mut conn: net::TcpStream) -> io::Result<()> {
+	async fn handle_connection(&self, mut conn: TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
 		let mut buffer = vec![0u8; SIZE];
 		conn.read_exact(&mut buffer).await?;
@@ -53,8 +61,8 @@ impl Server {
 			if size == 0 {
 				break;
 			}
-			let message = messageSIR_DESIR::deserialize_message(buffer.clone());
-			if let LoginReq(login) = message {
+			let message = deserialize_message(buffer.clone());
+			if let Messages::LoginReq(login) = message {
 				let username = login.username;
 				let password = login.password;
 				println!("try login with: {username} {password}");
@@ -78,27 +86,27 @@ impl Server {
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					if check {
 						let database = self.database.clone();
-						let message = LoginOk(LoginOkMassage {
+						let message = Messages::LoginOk(LoginOkMassage {
 							token: database.get_token(&username).unwrap(),
 						});
 						database.set_token(&username,"signup successful");
-						let serialized_message = messageSIR_DESIR::serialize_message(&message);
+						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
 					} else {
-						let message = LoginDeny(LoginDenyMassage {
+						let message = Messages::LoginDeny(LoginDenyMassage {
 							error: "login failed".to_string(),
 						});
-						let serialized_message = messageSIR_DESIR::serialize_message(&message);
+						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
 					}
 				} else {
-					let message = LoginDeny(LoginDenyMassage {
+					let message = Messages::LoginDeny(LoginDenyMassage {
 						error: "user doesn't exists".to_string(),
 					});
-					let serialized_message = messageSIR_DESIR::serialize_message(&message);
+					let serialized_message = serialize_message(&message);
 					conn.write_all(&serialized_message).await?;
 				}
-			} else if let SignupReq(signup) = message {
+			} else if let Messages::SignupReq(signup) = message {
 				let username = signup.username;
 				let password = signup.password;
 				let password_confirmation = signup.password_confirmation;
@@ -140,40 +148,53 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						if check {
 							let database = self.database.clone();
-							let message = LoginOk(LoginOkMassage {
+							let message = Messages::LoginOk(LoginOkMassage {
 								token: database.get_token(&username).unwrap(),
 							});
 							database.set_token(&username,"signup successful");
 
-							let serialized = messageSIR_DESIR::serialize_message(&message);
+							let serialized = serialize_message(&message);
 							conn.write_all(&serialized).await?;
 						} else {
-							let message = SignupDeny(SignupDenyMassage {
+							let message = Messages::SignupDeny(SignupDenyMassage {
 								error: "failed to make user".to_string(),
 							});
-							let serialized = messageSIR_DESIR::serialize_message(&message);
+							let serialized = serialize_message(&message);
 							conn.write_all(&serialized).await?;
 						}
 					} else {
-						let message = SignupDeny(SignupDenyMassage {
+						let message = Messages::SignupDeny(SignupDenyMassage {
 							error: "user already exists".to_string(),
 						});
-						let serialized_message = messageSIR_DESIR::serialize_message(&message);
+						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
 					}
 				} else {
-					let message = SignupDeny(SignupDenyMassage { error: res });
-					let serialized_message = messageSIR_DESIR::serialize_message(&message);
+					let message = Messages::SignupDeny(SignupDenyMassage { error: res });
+					let serialized_message = serialize_message(&message);
 					conn.write_all(&serialized_message).await?;
 				}
-			} else {
+			} else if let Messages::AddNode(add_node) = message {
+				let database = self.database.clone();
+				let address = add_node.address.clone();
+				let node_type = add_node.node_type.clone();
+				let check = tokio::task::spawn_blocking(move || {
+					database.add_node(&address[..], &node_type[..])
+				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				if !check {
+					let message = Messages::NodeFail(NodeFailMessage::new("failed to add node".to_string()));
+					let serialized_message = serialize_message(&message);
+					conn.write_all(&serialized_message).await?;
+				}
+			}
+			else {
 				println!("{:?}", &buffer[..size]);
 			}
 		}
 		Ok(())
 	}
-	
-	pub fn validate_signup(
+	//checks that the signup info is good
+	fn validate_signup(
 		&self,
 		username: &str,
 		password: &str,
@@ -207,4 +228,49 @@ impl Server {
 		}
 		true
 	}
+	//checks that nodes are still alive and removes the none alive ones
+	async fn node_checker(&mut self) {
+		use tokio::time::{sleep, timeout, Duration};
+		
+		loop {
+			sleep(Duration::from_secs(30)).await;
+			let database = self.database.clone();
+
+                let nodes = tokio::task::spawn_blocking(move || {database.get_nodes()
+					}).await.expect("spawn_blocking failed").expect("failed to get nodes");
+
+                for node in nodes {
+                    let addr = node.0.clone();
+                    let id   = node.1;
+
+                    println!("checking node {id}");
+
+                    match TcpStream::connect(addr.clone()).await {
+                        Ok(mut conn) => {
+                            let msg = serialize_message(&CheckNode(CheckNodeMessage::new(id)));
+                            let _ = conn.write_all(&msg).await;
+                            let mut buf = vec![0u8; 2048];
+                            let reply = timeout(Duration::from_secs(10), conn.read(&mut buf)).await;
+                            match reply {
+                                Ok(Ok(size)) => {
+                                    if let Messages::NodeAlive(alive) = deserialize_message(buf[8..size].to_vec()) {
+                                        if alive.pong == id {
+                                            println!("node answered");
+                                            continue;
+                                        }
+                                    }
+                                }
+									_ => {}
+                            }
+                        }
+                        Err(_) => {}
+                    }
+
+                    let database = self.database.clone();
+                    tokio::task::spawn_blocking(move || {
+                        database.remove_node(&addr).expect("failed to remove");
+                    });
+                }
+            }
+		}
 }
