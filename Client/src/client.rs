@@ -19,11 +19,11 @@ impl Client {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         let tests = vec![
-            ("dvir", "1234"),                       // הרשמה והתחברות רגילה
-            ("", "1234"),                            // שם משתמש ריק
-            ("user2", ""),                           // סיסמה ריקה
-            ("longusername_exceeding_twenty_chars", "1234"), // שם משתמש ארוך מדי
-            ("user3", "123"),                        // סיסמה קצרה מדי
+            ("dvir", "1234"),
+            ("", "1234"),
+            ("user2", ""),
+            ("longusername_exceeding_twenty_chars", "1234"),
+            ("user3", "123"),
         ];
 
         for (username, password) in tests {
