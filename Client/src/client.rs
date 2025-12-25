@@ -15,81 +15,27 @@ impl Client {
         Self
     }
 
-    pub async fn start(&self) -> io::Result<()> {
-        loop {
-            // menu
-            println!("--- Menu ---");
-            println!("1. Login");
-            println!("2. Register");
-            println!("3. Exit");
-            println!("Enter your choice:");
+    pub async fn start(&self) -> tokio::io::Result<()> {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-            let mut choice = String::new();
-            std::io::stdin().read_line(&mut choice)?;
-            let choice: u8 = choice.trim().parse().unwrap_or(0);
+        let tests = vec![
+            ("dvir", "1234"),                       // הרשמה והתחברות רגילה
+            ("", "1234"),                            // שם משתמש ריק
+            ("user2", ""),                           // סיסמה ריקה
+            ("longusername_exceeding_twenty_chars", "1234"), // שם משתמש ארוך מדי
+            ("user3", "123"),                        // סיסמה קצרה מדי
+        ];
 
-            match choice {
-                LOGIN_REQ => {
-                    println!("Login selected");
-                    println!("Enter username and password: ");
+        for (username, password) in tests {
+            let signup_msg = self.create_signup_message(username.to_string(), password.to_string(), password.to_string());
+            let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
+            stream.write_all(&signup_msg).await?;
+            self.answer_from_server(&mut stream).await?;
 
-                    let mut username = String::new();
-                    std::io::stdin().read_line(&mut username)?;
-                    let username = username.trim();
-
-                    let mut password = String::new();
-                    std::io::stdin().read_line(&mut password)?;
-                    let password = password.trim();
-
-                    let final_message = self.create_login_message(username.to_string(), password.to_string()); // get the final message
-
-                    // send the message to the server
-                    let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
-                    stream.write_all(&final_message).await?;
-                    self.answer_from_server(&mut stream).await?;
-                }
-
-                2 => {
-                    println!("Register selected");
-	                println!("Enter your username:");
-	                let mut username = String::new();
-	                std::io::stdin().read_line(&mut username)?;
-	                let username = username.trim();
-	                let mut password;
-	                let mut confirm_password = String::new();
-	                loop
-	                {
-		                println!("Enter your password:");
-		                password = String::new();
-		                std::io::stdin().read_line(&mut password)?;
-		                password = password.trim().parse().unwrap();
-		                if !password.is_empty() {
-			                break;
-		                }
-	                }
-	                loop
-	                {
-		                println!("Confirm your password:");
-		                confirm_password = String::new();
-		                std::io::stdin().read_line(&mut confirm_password)?;
-		                confirm_password = confirm_password.trim().parse().unwrap();
-		                if !confirm_password.is_empty() && password.eq(&confirm_password) {
-			                break;
-		                }
-	                }
-	                let final_message = self.create_signup_message(username.to_string(), password.to_string(), confirm_password.to_string());
-	                let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
-	                stream.write_all(&final_message).await?;
-	                self.answer_from_server(&mut stream).await?;
-                }
-
-                3 => {
-                    println!("Bye!");
-                    break;
-                }
-
-                _ => println!("Invalid choice"),
-            }
+            let login_msg = self.create_login_message(username.to_string(), password.to_string());
+            let mut stream2 = TcpStream::connect("127.0.0.1:38550").await?;
+            stream2.write_all(&login_msg).await?;
+            self.answer_from_server(&mut stream2).await?;
         }
 
         Ok(())
@@ -119,7 +65,7 @@ impl Client {
 	        
             let message = deserialize_message(buffer[8..size].to_vec());
             let mut msg = String::new();
-            println!("Raw buffer: {:?}", &buffer[..size]);
+            println!("\nRaw buffer: {:?}", &buffer[..size]);
             if let Messages::LoginOk(login) = message
             {
                 msg = login.token;
@@ -128,6 +74,11 @@ impl Client {
             {
                 msg = login.error;
             }
+            else if let Messages::SignupDeny(login) = message
+            {
+                msg = login.error;
+            }
+
             else
             {
                 msg = "Something went wrong with the server".to_string();

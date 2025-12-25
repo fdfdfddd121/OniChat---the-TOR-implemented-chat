@@ -163,7 +163,7 @@ impl Server {
 			return false;
 		}
 
-		if password_confirmation != password_confirmation
+		if password_confirmation != password
 		{
 			println!("Password does not match");
 			*res = "Password does not match".to_string();
