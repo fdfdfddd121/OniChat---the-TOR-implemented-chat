@@ -11,6 +11,8 @@ pub mod message_codes
 	pub const NODE_FAIL: u8 = 7;
 	pub const CHECK_NODE: u8 = 8;
 	pub const NODE_ALIVE: u8 = 9;
+	pub const GET_NODES: u8 = 10;
+	pub const NODES_LIST: u8 = 11;
 }
 
 pub enum Messages
@@ -25,6 +27,18 @@ pub enum Messages
 	NodeFail(NodeFailMessage),
 	CheckNode(CheckNodeMessage),
 	NodeAlive(NodeAliveMessage),
+	GetNodes,
+	NodesList(NodesListMessage),
+}
+
+pub struct NodesListMessage {
+	pub nodes: Vec<String>,
+}
+
+impl NodesListMessage {
+	pub fn new(nodes: Vec<String>) -> NodesListMessage {
+		NodesListMessage { nodes }
+	}
 }
 
 pub struct LoginReqMassage
@@ -227,6 +241,26 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let pong = message[HEADER_SIZE];
 			Messages::NodeAlive(NodeAliveMessage::new(pong))
 		}
+		message_codes::GET_NODES => {
+			Messages::GetNodes
+		}
+		message_codes::NODES_LIST => {
+			let count = message[1] as usize;
+			let mut idx = 2;
+			let mut nodes = Vec::new();
+
+			for _ in 0..count {
+				let len = message[idx] as usize;
+				idx += 1;
+				let addr = String::from_utf8(
+					message[idx..idx + len].to_vec()
+				).unwrap_or_default();
+				idx += len;
+				nodes.push(addr);
+			}
+
+			Messages::NodesList(NodesListMessage::new(nodes))
+		}
 		_ => {
 			Messages::NotAMessage
 		}
@@ -268,6 +302,7 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
 		}
+		Messages::GetNodes => message_codes::GET_NODES,Messages::NodesList(_) => message_codes::NODES_LIST,
 	};
 	serialized.push(header_code);
 	match message {
@@ -327,6 +362,16 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		}
 		Messages::NodeAlive(message_spec) => {
 			serialized.push(message_spec.pong);
+		}
+		Messages::GetNodes => {
+			// no payload
+		}
+		Messages::NodesList(message_spec) => {
+			serialized.push(message_spec.nodes.len() as u8);
+			for node in &message_spec.nodes {
+				serialized.push(node.len() as u8);
+				serialized.extend_from_slice(node.as_bytes());
+			}
 		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();

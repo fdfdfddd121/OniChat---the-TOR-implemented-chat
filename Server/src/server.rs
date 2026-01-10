@@ -187,6 +187,26 @@ impl Server {
 					conn.write_all(&serialized_message).await?;
 				}
 			}
+			else if let Messages::GetNodes = message {
+				let database = self.database.clone();
+
+				let nodes = tokio::task::spawn_blocking(move || {
+					database.get_nodes()
+				})
+					.await
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+
+				let addresses: Vec<String> =
+					nodes.into_iter().map(|(addr, _)| addr).collect();
+
+				let response = Messages::NodesList(
+					NodesListMessage::new(addresses)
+				);
+
+				let serialized = serialize_message(&response);
+				conn.write_all(&serialized).await?;
+			}
 			else {
 				println!("{:?}", &buffer[..size]);
 			}
