@@ -28,7 +28,7 @@ impl Client {
             let choice: u8 = choice.trim().parse().unwrap_or(0);
 
             match choice {
-                LOGIN_REQ => {
+                1 => {
                     println!("Login selected");
                     println!("Enter username and password: ");
 

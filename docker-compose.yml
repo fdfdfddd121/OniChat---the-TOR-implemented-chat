@@ -1,0 +1,19 @@
+version: "3.9"
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Server/Dockerfile
+    ports:
+      - "38550:38550"
+
+  node:
+    build:
+      context: .
+      dockerfile: Node/Dockerfile
+    environment:
+      NODE_ADDRESS: "0.0.0.0:38666"
+      SERVER_ADDRESS: "server:38550"
+    depends_on:
+      - server
