@@ -3,6 +3,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::params;
 use sha2::Digest;
+use helpers::messageSIR_DESIR::Node;
 
 const DATABASE_FILE: &str = "/app/data/torDB.sqlite";
 
@@ -22,6 +23,15 @@ impl Database {
 		let manager = SqliteConnectionManager::file(DATABASE_FILE);
 		let pool = r2d2::Pool::new(manager).expect("Failed to create pool.");
 		let connection = pool.get().unwrap();
+		let err = connection.execute("DELETE FROM nodes", []);
+		if err.is_err() {
+			println!("failed to create user table");
+		}
+		// Reset the auto-increment sequence
+		let err = connection.execute("DELETE FROM sqlite_sequence WHERE name='nodes'", []);
+		if err.is_err() {
+			println!("failed to create user table");
+		}
 		
 		let query = "CREATE TABLE IF NOT EXISTS USERS (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, USERNAME TEXT NOT NULL, SALT TEXT NOT NULL, PASSWORD TEXT NOT NULL, TOKEN TEXT);";
 		let err = connection.execute(query, []);
@@ -126,15 +136,16 @@ impl Database {
 		Ok(())
 	}
 	
-	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(String, u8)>> {
-		let mut nodes:Vec<(String,u8)> = vec![];
+	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(Node,u8)>> {
+		let mut nodes= vec![];
 		let connection = self.connection.get().unwrap();
-		let mut statement = connection.prepare("SELECT ADDRESS, ID FROM NODES")?;
+		let mut statement = connection.prepare("SELECT ADDRESS, TYPE, ID FROM NODES")?;
 		let mut rows = statement.query([])?;
 		while let Some(row) = rows.next()? {
 			let address: String = row.get(0)?;
-			let id: u8 = row.get(1)?;
-			nodes.push((address,id));
+			let types: String = row.get(1)?;
+			let id: u8 = row.get(2)?;
+			nodes.push((Node::new(address,types), id));
 		}
 		Ok(nodes)
 	}

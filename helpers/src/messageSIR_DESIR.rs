@@ -30,13 +30,23 @@ pub enum Messages
 	GetNodes,
 	NodesList(NodesListMessage),
 }
+#[derive(Clone)]
+pub struct Node{
+	pub address: String,
+	pub node_type: String,
+}
+impl Node {
+	pub fn new(address: String, node_type: String) -> Node {
+		Node{address, node_type}
+	}
+}
 
 pub struct NodesListMessage {
-	pub nodes: Vec<String>,
+	pub nodes: Vec<Node>,
 }
 
 impl NodesListMessage {
-	pub fn new(nodes: Vec<String>) -> NodesListMessage {
+	pub fn new(nodes: Vec<Node>) -> NodesListMessage {
 		NodesListMessage { nodes }
 	}
 }
@@ -137,6 +147,7 @@ impl NodeAliveMessage {
 pub fn deserialize_message(message: Vec<u8>) -> Messages
 {
 	const HEADER_CODE_IDX : usize = 0;
+	const USIZE_SIZE : usize = 8;
 	let header_code = message[HEADER_CODE_IDX];
 	match header_code {
 		message_codes::LOGIN_REQ => {
@@ -245,18 +256,19 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::GetNodes
 		}
 		message_codes::NODES_LIST => {
-			let count = message[1] as usize;
-			let mut idx = 2;
 			let mut nodes = Vec::new();
-
-			for _ in 0..count {
-				let len = message[idx] as usize;
-				idx += 1;
-				let addr = String::from_utf8(
-					message[idx..idx + len].to_vec()
-				).unwrap_or_default();
-				idx += len;
-				nodes.push(addr);
+			let vec_length = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
+			let mut i = USIZE_SIZE;
+			for _ in 0.. vec_length {
+				let address_length = usize::from_be_bytes(message[i+1..=i+USIZE_SIZE].try_into().unwrap());
+				i = i+USIZE_SIZE;
+				let address = String::from_utf8(message[i+1..=i+address_length].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
+				i += address_length;
+				let type_length = usize::from_be_bytes(message[i + 1..=USIZE_SIZE + i].try_into().unwrap());
+				i = i+USIZE_SIZE;
+				let types = String::from_utf8(message[i + 1..=i + type_length].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
+				i += type_length;
+				nodes.push(Node::new(address, types));
 			}
 
 			Messages::NodesList(NodesListMessage::new(nodes))
@@ -367,10 +379,18 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			// no payload
 		}
 		Messages::NodesList(message_spec) => {
-			serialized.push(message_spec.nodes.len() as u8);
+			let length = message_spec.nodes.len();
+			serialized.append(&mut length.to_be_bytes().to_vec());
 			for node in &message_spec.nodes {
-				serialized.push(node.len() as u8);
-				serialized.extend_from_slice(node.as_bytes());
+				let address = node.address.as_bytes();
+				let address_len = address.len();
+				serialized.append(address_len.to_be_bytes().to_vec().as_mut());
+				serialized.append(address.to_vec().as_mut());
+				
+				let types = node.node_type.as_bytes();
+				let types_len = types.len();
+				serialized.append(types_len.to_be_bytes().to_vec().as_mut());
+				serialized.append(types.to_vec().as_mut());
 			}
 		}
 	}

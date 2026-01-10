@@ -197,8 +197,8 @@ impl Server {
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 
-				let addresses: Vec<String> =
-					nodes.into_iter().map(|(addr, _)| addr).collect();
+				let addresses: Vec<Node> =
+					nodes.into_iter().map(|(node, _)| node).collect();
 
 				let response = Messages::NodesList(
 					NodesListMessage::new(addresses)
@@ -260,7 +260,7 @@ impl Server {
 					}).await.expect("spawn_blocking failed").expect("failed to get nodes");
 
                 for node in nodes {
-                    let addr = node.0.clone();
+                    let addr = node.0.address.clone();
                     let id   = node.1;
 
                     println!("checking node {id}");

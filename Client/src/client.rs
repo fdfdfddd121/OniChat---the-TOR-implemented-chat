@@ -3,6 +3,7 @@ use tokio::net::TcpStream;
 
 use helpers::messageSIR_DESIR::*;
 pub struct Client{
+	nodes: Vec<Node>,
 	token: String
 }
 
@@ -12,7 +13,7 @@ impl Client {
 
     pub fn new() -> Self {
 	    let string = String::from("");
-        Self{token: string }
+        Self{token: string, nodes: Vec::new() }
     }
 	
 	//runs the client and gets input
@@ -150,8 +151,9 @@ impl Client {
             }
             else if let Messages::NodesList(list) = message {
                 println!("--- Nodes list ---");
+	            self.nodes = list.nodes.clone();
                 for (i, node) in list.nodes.iter().enumerate() {
-                    println!("{}: {}", i + 1, node);
+                    println!("{}: {} of types {}", i + 1, node.address, node.node_type);
                 }
             }
             else
