@@ -20,7 +20,8 @@ impl Client {
             println!("--- Menu ---");
             println!("1. Login");
             println!("2. Register");
-            println!("3. Exit");
+            println!("3. Get nodes list");
+            println!("4. Exit");
             println!("Enter your choice:");
 
             let mut choice = String::new();
@@ -28,7 +29,7 @@ impl Client {
             let choice: u8 = choice.trim().parse().unwrap_or(0);
 
             match choice {
-                LOGIN_REQ => {
+                1 => {
                     println!("Login selected");
                     println!("Enter username and password: ");
 
@@ -83,6 +84,18 @@ impl Client {
                 }
 
                 3 => {
+                    println!("Get nodes selected");
+
+                    let message = serialize_message(&Messages::GetNodes);
+
+                    let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
+                    stream.write_all(&message).await?;
+
+                    self.answer_from_server(&mut stream).await?;
+                }
+
+
+                4 => {
                     println!("Bye!");
                     break;
                 }
@@ -132,6 +145,12 @@ impl Client {
             else if let Messages::SignupDeny(login) = message
             {
                 self.token = login.error;
+            }
+            else if let Messages::NodesList(list) = message {
+                println!("--- Nodes list ---");
+                for (i, node) in list.nodes.iter().enumerate() {
+                    println!("{}: {}", i + 1, node);
+                }
             }
             else
             {
