@@ -7,8 +7,8 @@ use tokio::spawn;
 use tokio::time::timeout;
 use helpers::messageSIR_DESIR::*;
 
-const ADDRESS: &str = "127.0.0.1:38666";
-const SERVER: &str = "127.0.0.1:38550";
+const ADDRESS: &str = "0.0.0.0:38666";
+const SERVER: &str = "server:38550";
 
 #[derive(Clone)]
 
@@ -18,8 +18,8 @@ pub struct Node{
 }
 
 impl Node {
-	pub fn new(node_type: &str) -> Node {
-		Self{node_type: node_type.to_string(), address: ADDRESS.to_string()}
+	pub fn new(node_type: &str, address: &str) -> Node {
+		Self{node_type: node_type.to_string(), address: address.to_string()}
 	}
 	//runs the node
 	pub async fn run(self)
@@ -43,7 +43,7 @@ impl Node {
 			return;
 		}
 		
-		let listener = net::TcpListener::bind(self.address.to_string()).await.unwrap();
+		let listener = net::TcpListener::bind(ADDRESS.to_string()).await.unwrap();
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let node = self.clone();

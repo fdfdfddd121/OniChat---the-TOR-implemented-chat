@@ -1,0 +1,53 @@
+version: "3.9"
+
+networks:
+  nodenet:
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Docker/Server.Dockerfile
+    volumes:
+       - ./data:/app/data
+    container_name: server
+    networks:
+      - nodenet
+    ports:
+      - "38550:38550" # host server port mapped for host client access
+
+  client:
+    build:
+      context: .
+      dockerfile: Docker/Client.Dockerfile
+    stdin_open: true
+    tty: true
+    container_name: client
+    networks:
+      - nodenet
+    depends_on:
+      - server
+
+  node1:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    container_name: node1
+    networks:
+      - nodenet
+
+  node2:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    container_name: node2
+    networks:
+      - nodenet
+
+  node3:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    container_name: node3
+    networks:
+      - nodenet

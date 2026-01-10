@@ -6,6 +6,8 @@ pub struct Client{
 	token: String
 }
 
+const SERVER_ADDRESS: &'static str = "server:38550";
+
 impl Client {
 
     pub fn new() -> Self {
@@ -44,7 +46,7 @@ impl Client {
                     let final_message = self.create_login_message(username.to_string(), password.to_string()); // get the final message
 
                     // send the message to the server
-                    let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
+                    let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
                     stream.write_all(&final_message).await?;
                     self.answer_from_server(&mut stream).await?;
                 }
@@ -78,7 +80,7 @@ impl Client {
 		                }
 	                }
 	                let final_message = self.create_signup_message(username.to_string(), password.to_string(), confirm_password.to_string());
-	                let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
+	                let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
 	                stream.write_all(&final_message).await?;
 	                self.answer_from_server(&mut stream).await?;
                 }
@@ -88,7 +90,7 @@ impl Client {
 
                     let message = serialize_message(&Messages::GetNodes);
 
-                    let mut stream = TcpStream::connect("127.0.0.1:38550").await?;
+                    let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
                     stream.write_all(&message).await?;
 
                     self.answer_from_server(&mut stream).await?;

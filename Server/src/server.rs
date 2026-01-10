@@ -14,7 +14,7 @@ use tokio::spawn;
 use tokio::sync::{Mutex, Notify};
 use helpers::messageSIR_DESIR::Messages::CheckNode;
 
-const ADDRESS: &str = "127.0.0.1:38550";
+const ADDRESS: &str = "0.0.0.0:38550";
 
 #[derive(Clone)]
 pub struct Server {

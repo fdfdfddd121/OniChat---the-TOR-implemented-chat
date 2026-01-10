@@ -4,7 +4,7 @@ use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::params;
 use sha2::Digest;
 
-const DATABASE_FILE: &str = "torDB.sqlite";
+const DATABASE_FILE: &str = "/app/data/torDB.sqlite";
 
 pub struct Database {
 	connection: Pool<SqliteConnectionManager>,
