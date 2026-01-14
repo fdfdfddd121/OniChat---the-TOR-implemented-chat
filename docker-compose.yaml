@@ -22,11 +22,18 @@ services:
       dockerfile: Docker/Client.Dockerfile
     stdin_open: true
     tty: true
+    environment:
+      - RUST_BACKTRACE=1
     container_name: client
     networks:
       - nodenet
     depends_on:
       - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
 
   node1:
     build:
@@ -35,19 +42,36 @@ services:
     container_name: node1
     networks:
       - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
 
   node2:
     build:
       context: .
       dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "MESR"]
     container_name: node2
     networks:
       - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
 
   node3:
     build:
       context: .
       dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "SR"]
     container_name: node3
     networks:
       - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+

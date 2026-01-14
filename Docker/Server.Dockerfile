@@ -11,11 +11,13 @@ COPY helpers/src helpers/src
 
 # Build inside Server folder
 WORKDIR /app/Server
-RUN cargo build --release
+RUN cargo build
 
 FROM debian:bookworm-slim
 WORKDIR /app
-COPY --from=builder /app/Server/target/release/Server /app/server
+COPY --from=builder /app/Server/target/debug/Server /app/server
+RUN apt-get update && apt-get install -y lldb
+
 
 EXPOSE 38550
 CMD ["./server"]

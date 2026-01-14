@@ -11,11 +11,13 @@ COPY helpers/src helpers/src
 
 # Build inside Client folder
 WORKDIR /app/Client
-RUN cargo build --release
+RUN cargo build
 
 FROM debian:bookworm-slim
 WORKDIR /app
-COPY --from=builder /app/Client/target/release/Client /app/client
+COPY --from=builder /app/Client/target/debug/Client /app/client
+RUN apt-get update && apt-get install -y lldb
+
 
 EXPOSE 38567
 CMD ["./client"]

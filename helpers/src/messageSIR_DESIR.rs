@@ -13,8 +13,13 @@ pub mod message_codes
 	pub const NODE_ALIVE: u8 = 9;
 	pub const GET_NODES: u8 = 10;
 	pub const NODES_LIST: u8 = 11;
+	pub const CREATE_CIRCUIT : u8 = 12;
+	pub const OK_CIRCUIT: u8 = 13;
+	pub const EXTEND_CIRCUIT: u8 = 14;
+	pub const OK_EXTEND_CIRCUIT: u8 = 15;
 }
 
+#[derive(Debug)]
 pub enum Messages
 {
 	NotAMessage,
@@ -29,8 +34,12 @@ pub enum Messages
 	NodeAlive(NodeAliveMessage),
 	GetNodes,
 	NodesList(NodesListMessage),
+	CreateCircuit(CreateCircuitMessage),
+	OkCircuit(OkCircuitMessage),
+	ExtendCircuit(ExtendCircuitMessage),
+	OkExtendCircuit(OkExtendCircuitMessage)
 }
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Node{
 	pub address: String,
 	pub node_type: String,
@@ -40,7 +49,13 @@ impl Node {
 		Node{address, node_type}
 	}
 }
+impl PartialEq for Node{
+	fn eq(&self, other: &Self) -> bool {
+		(self.address == other.address) && (self.node_type == other.node_type)
+	}
+}
 
+#[derive(Debug)]
 pub struct NodesListMessage {
 	pub nodes: Vec<Node>,
 }
@@ -51,6 +66,7 @@ impl NodesListMessage {
 	}
 }
 
+#[derive(Debug)]
 pub struct LoginReqMassage
 {
 	pub username: String,
@@ -61,6 +77,7 @@ impl LoginReqMassage {
 		LoginReqMassage{username, password}
 	}
 }
+#[derive(Debug)]
 pub struct LoginOkMassage
 {
 	pub token: String, //right now is obsolete
@@ -70,6 +87,7 @@ impl LoginOkMassage {
 		LoginOkMassage{token}
 	}
 }
+#[derive(Debug)]
 pub struct LoginDenyMassage
 {
 	pub error: String,
@@ -80,6 +98,7 @@ impl LoginDenyMassage {
 	}
 }
 
+#[derive(Debug)]
 pub struct SignupReqMassage
 {
 	pub username: String,
@@ -93,6 +112,7 @@ impl SignupReqMassage {
 	}
 }
 
+#[derive(Debug)]
 pub struct SignupDenyMassage
 {
 	pub error: String,
@@ -103,6 +123,7 @@ impl SignupDenyMassage
 	pub fn new(error: String) -> SignupDenyMassage {SignupDenyMassage{error}}
 }
 
+#[derive(Debug)]
 pub struct AddNodeMessage
 {
 	pub address: String,
@@ -115,6 +136,7 @@ impl AddNodeMessage{
 	}
 }
 
+#[derive(Debug)]
 pub struct NodeFailMessage
 {
 	pub error: String,
@@ -125,6 +147,7 @@ impl NodeFailMessage {
 	}
 }
 
+#[derive(Debug)]
 pub struct CheckNodeMessage{
 	pub ping: u8,
 }
@@ -134,12 +157,54 @@ impl CheckNodeMessage {
 	}
 }
 
+#[derive(Debug)]
 pub struct NodeAliveMessage{
 	pub pong: u8,
 }
 impl NodeAliveMessage {
 	pub fn new(pong: u8) -> NodeAliveMessage {
 		NodeAliveMessage{pong}
+	}
+}
+
+#[derive(Debug)]
+pub struct CreateCircuitMessage {
+	pub circ_id: usize,
+}
+impl CreateCircuitMessage {
+	pub fn new(circ_id: usize) -> CreateCircuitMessage {
+		CreateCircuitMessage {circ_id}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkCircuitMessage{
+	pub status: u8,
+}
+impl OkCircuitMessage {
+	pub fn new(status: u8) -> OkCircuitMessage {
+		OkCircuitMessage{status}
+	}
+}
+
+#[derive(Debug)]
+pub struct ExtendCircuitMessage{
+	pub address: String,
+	pub circ_id: usize,
+}
+impl ExtendCircuitMessage {
+	pub fn new(address: String, from: usize) -> ExtendCircuitMessage {
+		ExtendCircuitMessage{address, circ_id: from}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkExtendCircuitMessage{
+	pub status: u8,
+}
+impl OkExtendCircuitMessage {
+	pub fn new(status: u8) -> OkExtendCircuitMessage {
+		OkExtendCircuitMessage{status}
 	}
 }
 
@@ -273,6 +338,23 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 
 			Messages::NodesList(NodesListMessage::new(nodes))
 		}
+		message_codes::CREATE_CIRCUIT => {
+			let id = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
+			Messages::CreateCircuit(CreateCircuitMessage::new(id))
+		}
+		message_codes::OK_CIRCUIT => {
+			let status = message[1];
+			Messages::OkCircuit(OkCircuitMessage::new(status))
+		}
+		message_codes::EXTEND_CIRCUIT => {
+			let circ_id_from = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
+			let address = String::from_utf8(message[USIZE_SIZE+1..].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
+			Messages::ExtendCircuit(ExtendCircuitMessage::new(address,circ_id_from))
+		}
+		message_codes::OK_EXTEND_CIRCUIT => {
+			let status = message[1];
+			Messages::OkExtendCircuit(OkExtendCircuitMessage::new(status))
+		}
 		_ => {
 			Messages::NotAMessage
 		}
@@ -311,10 +393,24 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::NodeAlive(_) =>{
 			message_codes::NODE_ALIVE
 		},
+		Messages::GetNodes => message_codes::GET_NODES,Messages::NodesList(_) => {
+			message_codes::NODES_LIST
+		},
+		Messages::CreateCircuit(_) => {
+			message_codes::CREATE_CIRCUIT
+		},
+		Messages::OkCircuit(_) => {
+			message_codes::OK_CIRCUIT
+		},
+		Messages::ExtendCircuit(_) => {
+			message_codes::EXTEND_CIRCUIT
+		},
+		Messages::OkExtendCircuit(_) => {
+			message_codes::OK_EXTEND_CIRCUIT
+		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
 		}
-		Messages::GetNodes => message_codes::GET_NODES,Messages::NodesList(_) => message_codes::NODES_LIST,
 	};
 	serialized.push(header_code);
 	match message {
@@ -371,13 +467,13 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::CheckNode(message_spec) => {
 			serialized.push(message_spec.ping);
-		}
+		},
 		Messages::NodeAlive(message_spec) => {
 			serialized.push(message_spec.pong);
-		}
+		},
 		Messages::GetNodes => {
 			// no payload
-		}
+		},
 		Messages::NodesList(message_spec) => {
 			let length = message_spec.nodes.len();
 			serialized.append(&mut length.to_be_bytes().to_vec());
@@ -392,6 +488,19 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 				serialized.append(types_len.to_be_bytes().to_vec().as_mut());
 				serialized.append(types.to_vec().as_mut());
 			}
+		},
+		Messages::CreateCircuit(message_spec) => {
+			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
+		},
+		Messages::OkCircuit(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+		Messages::ExtendCircuit(message_spec) => {
+			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
+			serialized.append(&mut message_spec.address.as_bytes().to_vec());
+		},
+		Messages::OkExtendCircuit(message_spec) => {
+			serialized.push(message_spec.status);
 		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();

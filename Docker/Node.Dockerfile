@@ -12,12 +12,14 @@ COPY helpers/src helpers/src
 
 # Switch to Node folder and build
 WORKDIR /app/Node
-RUN cargo build --release
+RUN cargo build
 
 # ---------- runtime stage ----------
 FROM debian:bookworm-slim
 WORKDIR /app
-COPY --from=builder /app/Node/target/release/Node /app/node
+COPY --from=builder /app/Node/target/debug/Node /app/node
+RUN apt-get update && apt-get install -y lldb
+
 
 EXPOSE 38666
 CMD ["./node"]
