@@ -18,8 +18,9 @@ const LOGIN_OPTION: u8 = SIGNUP_OPTION - 1;
 const SIGNUP_OPTION: u8 = GET_NODES_OPTION - 1;
 const GET_NODES_OPTION: u8 = CREATE_CIRCUIT_OPTION - 1;
 const CREATE_CIRCUIT_OPTION: u8 = EXTEND_CIRCUIT_OPTION - 1;
-const EXTEND_CIRCUIT_OPTION: u8 = EXIT_OPTION - 1;
-const EXIT_OPTION: u8 = 6;
+const EXTEND_CIRCUIT_OPTION: u8 = DELETE_CIRCUIT_OPTION - 1;
+const DELETE_CIRCUIT_OPTION: u8 = EXIT_OPTION - 1;
+const EXIT_OPTION: u8 = 7;
 
 impl Client {
 
@@ -38,7 +39,8 @@ impl Client {
             println!("3. Get nodes list");
 	        println!("4. Create Circuit");
 	        println!("5. Extend Circuit");
-            println!("6. Exit");
+	        println!("6. Delete Circuit");
+            println!("7. Exit");
             println!("Enter your choice:");
 
             let mut choice = String::new();
@@ -48,12 +50,11 @@ impl Client {
             match choice {
                 LOGIN_OPTION => {
                     println!("Login selected");
-                    println!("Enter username and password: ");
-
+                    println!("Enter username: ");
                     let mut username = String::new();
                     std::io::stdin().read_line(&mut username)?;
                     let username = username.trim();
-
+	                println!("Enter password: ");
                     let mut password = String::new();
                     std::io::stdin().read_line(&mut password)?;
                     let password = password.trim();
@@ -66,6 +67,7 @@ impl Client {
                     let message: Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
 	                if let Messages::LoginOk(login) = message
 	                {
+		                println!("Login successful");
 		                self.token = login.token;
 	                }
 	                else if let Messages::LoginDeny(login) = message
@@ -108,6 +110,7 @@ impl Client {
 	                let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
 	                if let Messages::LoginOk(login) = message
 	                {
+		                println!("registered in successfully");
 		                self.token = login.token;
 	                }
 	                else if let Messages::SignupDeny(signup) = message
@@ -135,111 +138,127 @@ impl Client {
                 }
 	            
 	            CREATE_CIRCUIT_OPTION => {
-		            let node:Node;
+		            let node;
 		            println!("Create circuit");
-		            loop{
-			            println!("Choose node from list:");
-			            self.print_nodes();
-			            let mut choice = String::new();
-			            std::io::stdin().read_line(&mut choice)?;
-			            let choice: u8 = choice.trim().parse().unwrap_or(0);
-			            if choice > self.nodes.len() as u8 || choice == 0 {
-				            println!("Invalid choice");
-			            }
-			            else if !self.nodes[(choice-1) as usize].node_type.contains('G'){
+		            if self.nodes.len() > 0
+		            {
+			            loop {
+				            println!("Choose node from list:");
+				            self.print_nodes();
+				            let mut choice = String::new();
+				            std::io::stdin().read_line(&mut choice)?;
+				            let choice: u8 = choice.trim().parse().unwrap_or(0);
+				            if choice > self.nodes.len() as u8 || choice == 0 {
+					            println!("Invalid choice");
+				            } else if !self.nodes[(choice - 1) as usize].node_type.contains('G') {
 					            println!("can't start with a node that is not a Guard");
+				            } else {
+					            node = self.nodes[(choice - 1) as usize].clone();
+					            break;
 				            }
-			            else{
-				            node = self.nodes[(choice-1) as usize].clone();
-				            break;
 			            }
-		            }
-		            let mut stream = TcpStream::connect(node.address.clone()).await?;
-		            let mut rng = rand::rng();
-		            let mut id;
-		            loop
-		            {
-			            id = usize::from_ne_bytes(rng.random());
-			            if !self.conversations.contains_key(&id)
+			            let mut stream = TcpStream::connect(node.address.clone()).await?;
+			            let mut rng = rand::rng();
+			            let mut id;
+			            loop
 			            {
-				            break;
+				            id = usize::from_ne_bytes(rng.random());
+				            if !self.conversations.contains_key(&id)
+				            {
+					            break;
+				            }
 			            }
-		            }
-		            stream.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: id}))).await?;
-		            let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-		            if let Messages::OkCircuit(ok) = message
-		            {
-			            if ok.status != 1{
-				            println!("can't create circuit");
+			            stream.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: id }))).await?;
+			            let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+			            if let Messages::OkCircuit(ok) = message
+			            {
+				            if ok.status != 1 {
+					            println!("can't create circuit");
+				            } else {
+					            println!(" circuit made ok");
+					            self.conversations.insert(id, stream);
+					            self.circuit_table.insert(id, {
+						            let mut circ: Vec<Node> = Vec::new();
+						            circ.push(node);
+						            circ
+					            });
+				            }
+			            } else {
+				            println!("communication error with node");
 			            }
-			            else{
-				            println!(" circuit made ok");
-				            self.conversations.insert(id,stream);
-				            self.circuit_table.insert(id, { let mut circ:Vec<Node> = Vec::new(); circ.push(node); circ });
-			            }
-		            }
-		            else
-		            {
-			            println!("communication error with node");
+		            } else{
+			            println!("no nodes to create circuit");
 		            }
 		            
 	            }
 	            EXTEND_CIRCUIT_OPTION => {
 		            println!("Extend circuit");
-		            let mut keys: Vec<usize> = self.conversations.keys().cloned().collect();
-		            keys.sort();
-		            let circuit_id;
-		            let node;
-		            loop{
-			            println!("Choose circuit from list:");
-			            self.print_circuits();
-			            let mut choice = String::new();
-			            std::io::stdin().read_line(&mut choice)?;
-			            let choice: u8 = choice.trim().parse().unwrap_or(0);
-			            if choice > self.conversations.len() as u8 || choice == 0 {
-				            println!("Invalid choice");
-			            }
-			            else{
-				            circuit_id = keys[(choice-1) as usize];
-				            break;
-			            }
-		            }
-		            loop{
-			            println!("Choose node from list:");
-			            self.print_nodes();
-			            let mut choice = String::new();
-			            std::io::stdin().read_line(&mut choice)?;
-			            let choice: u8 = choice.trim().parse().unwrap_or(0);
-			            if choice > self.nodes.len() as u8 || choice == 0 {
-				            println!("Invalid choice");
-			            }
-			            else if self.nodes[(choice-1) as usize].node_type.contains('G'){
-				            println!("can't extend into a Guard");
-			            }
-			            else if self.circuit_table[&circuit_id].contains(&self.nodes[(choice - 1) as usize]){
-				            println!("can't use same node in a circuit")
-			            }
-			            else{
-				            node = self.nodes[(choice-1) as usize].clone();
-				            break;
-			            }
-		            }
-		            let stream = self.conversations.get_mut(&circuit_id).unwrap();
-		            stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone())))).await?;
-		            let message = Client::read_from_stream(stream).await.try_into().unwrap();
-		            if let Messages::OkExtendCircuit(ok) = message
+		            if self.conversations.len() > 0
 		            {
-			            if ok.status != 1{
-				            println!("can't extend circuit");
+			            let circuit_id = self.choose_circuit();
+			            let node;
+			            loop {
+				            println!("Choose node from list:");
+				            self.print_nodes();
+				            let mut choice = String::new();
+				            std::io::stdin().read_line(&mut choice)?;
+				            let choice: u8 = choice.trim().parse().unwrap_or(0);
+				            if choice > self.nodes.len() as u8 || choice == 0 {
+					            println!("Invalid choice");
+				            } else if self.nodes[(choice - 1) as usize].node_type.contains('G') {
+					            println!("can't extend into a Guard");
+				            } else if self.circuit_table[&circuit_id].contains(&self.nodes[(choice - 1) as usize]) {
+					            println!("can't use same node in a circuit")
+				            } else {
+					            node = self.nodes[(choice - 1) as usize].clone();
+					            break;
+				            }
 			            }
-			            else{
-				            println!(" circuit extended");
-				            self.circuit_table.get_mut(&circuit_id).unwrap().push(node);
+				           
+			            let stream = self.conversations.get_mut(&circuit_id).unwrap();
+			            stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone())))).await?;
+			            let message = Client::read_from_stream(stream).await.try_into().unwrap();
+			            if let Messages::OkExtendCircuit(ok) = message
+			            {
+					            if ok.status != 1 {
+						            println!("can't extend circuit");
+					            } else {
+						            println!(" circuit extended");
+						            self.circuit_table.get_mut(&circuit_id).unwrap().push(node);
+					            }
+			            } else {
+					            println!("communication error with node");
+				            }
+		            
+		            }
+		            else{
+			            println!("no circuit to extend")
+		            }
+	            },
+	            
+	            DELETE_CIRCUIT_OPTION => {
+		            println!("DELETE circuit");
+		            if self.conversations.len() > 0
+		            {
+			            let circuit_id = self.choose_circuit();
+			            let stream = self.conversations.get_mut(&circuit_id).unwrap();
+			            stream.write_all(&*serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id)))).await?;
+			            let message = Client::read_from_stream(stream).await.try_into().unwrap();
+			            if let Messages::OkDeleteCircuit(ok) = message
+			            {
+				            if ok.status != 1 {
+					            println!("can't delete circuit");
+				            } else {
+					            println!(" circuit deleted");
+					            self.circuit_table.remove(&circuit_id);
+					            self.conversations.remove(&circuit_id);
+				            }
+			            } else {
+				            println!("communication error with node");
 			            }
 		            }
-		            else
-		            {
-			            println!("communication error with node");
+		            else{
+			            println!("no circuit to delete")
 		            }
 	            }
 	            
@@ -254,6 +273,27 @@ impl Client {
 
         Ok(())
     }
+	
+	//gets the user's chosen circuit
+	fn choose_circuit(&mut self) -> usize {
+		let mut keys: Vec<usize> = self.conversations.keys().cloned().collect();
+		keys.sort();
+		let circuit_id;
+		loop {
+			println!("Choose circuit from list:");
+			self.print_circuits();
+			let mut choice = String::new();
+			std::io::stdin().read_line(&mut choice).expect("failed to get input");
+			let choice: u8 = choice.trim().parse().unwrap_or(0);
+			if choice > self.conversations.len() as u8 || choice == 0 {
+				println!("Invalid choice");
+			} else {
+				circuit_id = keys[(choice - 1) as usize];
+				break;
+			}
+		}
+		circuit_id
+	}
 	
 	//creates a byte vector for a login message from a given username and password
     pub fn create_login_message(&self, username: String, password: String) -> Vec<u8>
@@ -294,12 +334,12 @@ impl Client {
     pub async fn read_from_stream(stream: &mut TcpStream) -> Messages
     {
         let mut buffer = vec![0u8; size_of::<usize>()];
-        let _ = stream.read(&mut buffer).await.unwrap();
+        let _ = stream.read_exact(&mut buffer).await.unwrap();
 	    let size = usize::from_be_bytes(buffer.to_vec().try_into().unwrap());
         if size > 0
         {
 	        buffer.resize(size, 0);
-	        let _ = stream.read(&mut buffer).await.unwrap();
+	        let _ = stream.read_exact(&mut buffer).await.unwrap();
 	        let message = deserialize_message(buffer.to_vec());
             println!("Raw buffer: {:?}", &buffer[..size]);
 	        println!("deserialized: {:?}", message);
@@ -323,6 +363,9 @@ impl Client {
 	        }
 	        else if let Messages::OkExtendCircuit(ok) = message{
 		        return Messages::OkExtendCircuit(ok)
+	        }
+	        else if let Messages::OkDeleteCircuit(ok) = message{
+			        return Messages::OkDeleteCircuit(ok)
 	        }
             else
             {

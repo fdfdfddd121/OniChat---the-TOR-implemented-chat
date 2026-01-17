@@ -17,6 +17,8 @@ pub mod message_codes
 	pub const OK_CIRCUIT: u8 = 13;
 	pub const EXTEND_CIRCUIT: u8 = 14;
 	pub const OK_EXTEND_CIRCUIT: u8 = 15;
+	pub const DELETE_CIRCUIT: u8 = 16;
+	pub const OK_DELETE_CIRCUIT: u8 = 17;
 }
 
 #[derive(Debug)]
@@ -37,7 +39,9 @@ pub enum Messages
 	CreateCircuit(CreateCircuitMessage),
 	OkCircuit(OkCircuitMessage),
 	ExtendCircuit(ExtendCircuitMessage),
-	OkExtendCircuit(OkExtendCircuitMessage)
+	OkExtendCircuit(OkExtendCircuitMessage),
+	DeleteCircuit(DeleteCircuitMessage),
+	OkDeleteCircuit(OkDeleteCircuitMessage)
 }
 #[derive(Clone, Debug)]
 pub struct Node{
@@ -208,6 +212,26 @@ impl OkExtendCircuitMessage {
 	}
 }
 
+#[derive(Debug)]
+pub struct DeleteCircuitMessage{
+	pub circ_id: usize,
+}
+impl DeleteCircuitMessage {
+	pub fn new(from: usize) -> DeleteCircuitMessage {
+		DeleteCircuitMessage{circ_id: from}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkDeleteCircuitMessage{
+	pub status: u8,
+}
+impl OkDeleteCircuitMessage {
+	pub fn new(status: u8) -> OkDeleteCircuitMessage {
+		OkDeleteCircuitMessage{status}
+	}
+}
+
 //turns a byte vector into a message of any type
 pub fn deserialize_message(message: Vec<u8>) -> Messages
 {
@@ -355,6 +379,14 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let status = message[1];
 			Messages::OkExtendCircuit(OkExtendCircuitMessage::new(status))
 		}
+		message_codes::DELETE_CIRCUIT => {
+			let circ_id_from = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
+			Messages::DeleteCircuit(DeleteCircuitMessage::new(circ_id_from))
+		}
+		message_codes::OK_DELETE_CIRCUIT => {
+			let status = message[1];
+			Messages::OkDeleteCircuit(OkDeleteCircuitMessage::new(status))
+		}
 		_ => {
 			Messages::NotAMessage
 		}
@@ -407,6 +439,12 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::OkExtendCircuit(_) => {
 			message_codes::OK_EXTEND_CIRCUIT
+		},
+		Messages::DeleteCircuit(_) => {
+			message_codes::DELETE_CIRCUIT
+		},
+		Messages::OkDeleteCircuit(_) => {
+			message_codes::OK_DELETE_CIRCUIT
 		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
@@ -500,6 +538,12 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			serialized.append(&mut message_spec.address.as_bytes().to_vec());
 		},
 		Messages::OkExtendCircuit(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+		Messages::DeleteCircuit(message_spec) => {
+			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
+		}
+		Messages::OkDeleteCircuit(message_spec) => {
 			serialized.push(message_spec.status);
 		}
 	}
