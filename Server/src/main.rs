@@ -4,8 +4,9 @@ use crate::server::Server;
 
 mod server;
 mod database;
+mod crypto;
 
-//runs the server 
+//runs the server
 #[tokio::main]
 async fn main() {
 
