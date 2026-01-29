@@ -1,7 +1,7 @@
 use helpers::messageSIR_DESIR::Messages::OkDeleteCircuit;
 use helpers::messageSIR_DESIR::*;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use std::collections::HashMap;
 use std::io;
 use std::io::Error;
