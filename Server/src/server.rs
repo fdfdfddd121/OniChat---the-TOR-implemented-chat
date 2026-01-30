@@ -1,7 +1,8 @@
 use crate::session::Session;
 use crate::database::Database;
+use helpers::messageSIR_DESIR::Messages::CheckNode;
 use helpers::messageSIR_DESIR::*;
-use rand::RngCore;
+use rand::{Rng};
 use sha2::Digest;
 use std::io;
 use std::net::Shutdown;
@@ -13,9 +14,7 @@ use tokio::net;
 use tokio::net::TcpStream;
 use tokio::spawn;
 use tokio::sync::{Mutex, Notify};
-use helpers::messageSIR_DESIR::Messages::CheckNode;
 use std::collections::HashMap;
-use rand::Rng;
 
 
 const ADDRESS: &str = "0.0.0.0:38550";
