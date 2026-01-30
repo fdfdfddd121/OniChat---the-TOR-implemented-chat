@@ -1,46 +1,68 @@
+use crate::session::Session;
 use crate::database::Database;
 use helpers::messageSIR_DESIR::Messages::CheckNode;
 use helpers::messageSIR_DESIR::*;
-use rand::{Rng};
+use rand::{Rng, RngExt};
 use sha2::Digest;
 use std::io;
+use std::net::Shutdown;
 use std::sync::Arc;
+use std::thread::sleep;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
 use tokio::net::TcpStream;
 use tokio::spawn;
+use tokio::sync::{Mutex, Notify};
+use std::collections::HashMap;
+use rand::distr::Alphanumeric;
 
 const ADDRESS: &str = "0.0.0.0:38550";
 
 #[derive(Clone)]
 pub struct Server {
 	database: Arc<Database>,
+	sessions: Arc<Mutex<HashMap<String, Session>>>,
 }
 
 impl Server {
 	pub fn new() -> Self {
 		Self {
 			database: Arc::from(Database::new()),
+			sessions: Arc::new(Mutex::new(HashMap::new())),
 		}
 	}
 
-	
+
 	//setup listening and multi thread
 	pub async fn start(&self) {
 		let listener = net::TcpListener::bind(ADDRESS).await.unwrap();
+
+		let sessions_clone = self.sessions.clone();
+		spawn(async move {
+			loop {
+				tokio::time::sleep(Duration::from_secs(30)).await;
+				let mut sessions = sessions_clone.lock().await;
+				sessions.retain(|_token, session| { !session.is_expired() });
+			}
+		});
+
 		let mut server = self.clone();
-		spawn(async move { server.node_checker().await; });
+		spawn(async move {
+			server.node_checker().await;
+		});
+
 		loop {
 			let (stream, _addr) = listener.accept().await.unwrap();
 			let server = self.clone();
-			let handle = spawn(async move {
+			spawn(async move {
 				if let Err(e) = server.handle_connection(stream).await {
 					eprintln!("{e:?}");
 				}
 			});
 		}
 	}
-	
+
 	//handles the conversation with the other side
 	async fn handle_connection(&self, mut conn: TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
@@ -81,14 +103,19 @@ impl Server {
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					if check {
+						let token = Self::generate_token();
+
+
 						let database = self.database.clone();
-						let message = Messages::LoginOk(LoginOkMassage {
-							token: database.get_token(&username).unwrap(),
-						});
-						database.set_token(&username,"signup successful");
+						let session = Session::new(token.clone(), username.clone(), 1 * 60);
+						self.sessions.lock().await.insert(token.clone(), session);
+						database.set_token(&username, &token);
+						let message = Messages::LoginOk(LoginOkMassage { token: token.clone() });
 						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
-					} else {
+					}
+					else
+					{
 						let message = Messages::LoginDeny(LoginDenyMassage {
 							error: "login failed".to_string(),
 						});
@@ -133,7 +160,7 @@ impl Server {
 						})
 							.await
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?;
-						
+
 						let database = self.database.clone();
 						let username_borrow = username.clone();
 						let check = tokio::task::spawn_blocking(move || {
@@ -143,15 +170,18 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						if check {
+							let token = Self::generate_token();
 							let database = self.database.clone();
-							let message = Messages::LoginOk(LoginOkMassage {
-								token: database.get_token(&username).unwrap(),
-							});
-							database.set_token(&username,"signup successful");
+							database.set_token(&username, &token);
+							let session = Session::new(token.clone(), username.clone(), 1 * 60);
+							self.sessions.lock().await.insert(token.clone(), session);
 
+							let message = Messages::LoginOk(LoginOkMassage { token });
 							let serialized = serialize_message(&message);
 							conn.write_all(&serialized).await?;
-						} else {
+						}
+
+						else {
 							let message = Messages::SignupDeny(SignupDenyMassage {
 								error: "failed to make user".to_string(),
 							});
@@ -183,27 +213,54 @@ impl Server {
 					conn.write_all(&serialized_message).await?;
 				}
 			}
-			else if let Messages::GetNodes = message {
-				let database = self.database.clone();
+			else if let Messages::GetNodes(get_nodes) = message
+			{
+				let token = get_nodes.token;
 
-				let nodes = tokio::task::spawn_blocking(move || {
-					database.get_nodes()
-				})
+				let mut sessions = self.sessions.lock().await;
+
+
+				let session = match sessions.get_mut(&token)
+				{
+
+					Some(session) => {
+						if session.is_expired()
+						{
+							let msg = Messages::NodeFail(NodeFailMessage::new("session expired".to_string()));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+						session
+					}
+					None => {
+						let msg = Messages::NodeFail(NodeFailMessage::new("invalid token".to_string()));
+						conn.write_all(&serialize_message(&msg)).await?;
+						return Ok(());
+					}
+				};
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("last activity: {} seconds ago", elapsed);
+
+				session.refresh();
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("ref time {:?}",elapsed);
+
+				drop(sessions);
+
+				let database = self.database.clone();
+				let nodes = tokio::task::spawn_blocking(move || { database.get_nodes() })
 					.await
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 
-				let addresses: Vec<Node> =
-					nodes.into_iter().map(|(node, _)| node).collect();
+				let addresses: Vec<Node> = nodes.into_iter().map(|(node, _)| node).collect();
 
-				let response = Messages::NodesList(
-					NodesListMessage::new(addresses)
-				);
+				let response = Messages::NodesList(NodesListMessage::new(addresses));
 
-				let serialized = serialize_message(&response);
-				conn.write_all(&serialized).await?;
+				conn.write_all(&serialize_message(&response)).await?;
 			}
-			else {
+			else
+			{
 				println!("{:?}", &buffer[..size]);
 			}
 		}
@@ -247,46 +304,55 @@ impl Server {
 	//checks that nodes are still alive and removes the none alive ones
 	async fn node_checker(&mut self) {
 		use tokio::time::{sleep, timeout, Duration};
-		
+
 		loop {
 			sleep(Duration::from_secs(30)).await;
 			let database = self.database.clone();
 
-                let nodes = tokio::task::spawn_blocking(move || {database.get_nodes()
-					}).await.expect("spawn_blocking failed").expect("failed to get nodes");
+			let nodes = tokio::task::spawn_blocking(move || {database.get_nodes()
+			}).await.expect("spawn_blocking failed").expect("failed to get nodes");
 
-                for node in nodes {
-                    let addr = node.0.address.clone();
-                    let id   = node.1;
+			for node in nodes {
+				let addr = node.0.address.clone();
+				let id   = node.1;
 
-                    println!("checking node {id}");
+				println!("checking node {id}");
 
-                    match TcpStream::connect(addr.clone()).await {
-                        Ok(mut conn) => {
-                            let msg = serialize_message(&CheckNode(CheckNodeMessage::new(id)));
-                            let _ = conn.write_all(&msg).await;
-                            let mut buf = vec![0u8; 2048];
-                            let reply = timeout(Duration::from_secs(10), conn.read(&mut buf)).await;
-                            match reply {
-                                Ok(Ok(size)) => {
-                                    if let Messages::NodeAlive(alive) = deserialize_message(buf[8..size].to_vec()) {
-                                        if alive.pong == id {
-                                            println!("node answered");
-                                            continue;
-                                        }
-                                    }
-                                }
-									_ => {}
-                            }
-                        }
-                        Err(_) => {}
-                    }
+				match TcpStream::connect(addr.clone()).await {
+					Ok(mut conn) => {
+						let msg = serialize_message(&CheckNode(CheckNodeMessage::new(id)));
+						let _ = conn.write_all(&msg).await;
+						let mut buf = vec![0u8; 2048];
+						let reply = timeout(Duration::from_secs(10), conn.read(&mut buf)).await;
+						match reply {
+							Ok(Ok(size)) => {
+								if let Messages::NodeAlive(alive) = deserialize_message(buf[8..size].to_vec()) {
+									if alive.pong == id {
+										println!("node answered");
+										continue;
+									}
+								}
+							}
+							_ => {}
+						}
+					}
+					Err(_) => {}
+				}
 
-                    let database = self.database.clone();
-                    tokio::task::spawn_blocking(move || {
-                        database.remove_node(&addr).expect("failed to remove");
-                    });
-                }
-            }
+				let database = self.database.clone();
+				tokio::task::spawn_blocking(move || {
+					database.remove_node(&addr).expect("failed to remove");
+				});
+			}
 		}
+	}
+
+	fn generate_token() -> String {
+		let token= (0..32)
+			.map(|_| rand::rng().next_u32() as u8)
+			.map(|byte| format!("{:02x}", byte))
+			.collect();
+		token
+	}
+
 }

@@ -34,7 +34,7 @@ pub enum Messages
 	NodeFail(NodeFailMessage),
 	CheckNode(CheckNodeMessage),
 	NodeAlive(NodeAliveMessage),
-	GetNodes,
+	GetNodes(GetNodesMessage),
 	NodesList(NodesListMessage),
 	CreateCircuit(CreateCircuitMessage),
 	OkCircuit(OkCircuitMessage),
@@ -168,6 +168,18 @@ pub struct NodeAliveMessage{
 impl NodeAliveMessage {
 	pub fn new(pong: u8) -> NodeAliveMessage {
 		NodeAliveMessage{pong}
+	}
+}
+
+#[derive(Debug)]
+pub struct GetNodesMessage {
+	pub token: String,
+}
+
+impl GetNodesMessage {
+	pub fn new(token: String) -> Self
+	{
+		Self { token }
 	}
 }
 
@@ -342,7 +354,10 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::NodeAlive(NodeAliveMessage::new(pong))
 		}
 		message_codes::GET_NODES => {
-			Messages::GetNodes
+			const HEADER_SIZE: usize = 1;
+			let token = String::from_utf8(message[HEADER_SIZE..].to_vec())
+				.unwrap_or_default();
+			Messages::GetNodes(GetNodesMessage::new(token))
 		}
 		message_codes::NODES_LIST => {
 			let mut nodes = Vec::new();
@@ -425,7 +440,10 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::NodeAlive(_) =>{
 			message_codes::NODE_ALIVE
 		},
-		Messages::GetNodes => message_codes::GET_NODES,Messages::NodesList(_) => {
+		Messages::GetNodes { .. } => {
+			message_codes::GET_NODES
+		},
+		Messages::NodesList(_) => {
 			message_codes::NODES_LIST
 		},
 		Messages::CreateCircuit(_) => {
@@ -509,9 +527,10 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::NodeAlive(message_spec) => {
 			serialized.push(message_spec.pong);
 		},
-		Messages::GetNodes => {
-			// no payload
-		},
+		Messages::GetNodes(message_spec) => {
+			let mut token = message_spec.token.as_bytes().to_vec();
+			serialized.append(&mut token);
+		}
 		Messages::NodesList(message_spec) => {
 			let length = message_spec.nodes.len();
 			serialized.append(&mut length.to_be_bytes().to_vec());
