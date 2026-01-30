@@ -28,4 +28,6 @@ impl Session
     {
         self.last_activity.elapsed() > self.timeout
     }
+
+    
 }

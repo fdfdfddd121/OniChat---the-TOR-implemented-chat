@@ -2,7 +2,7 @@ use crate::session::Session;
 use crate::database::Database;
 use helpers::messageSIR_DESIR::Messages::CheckNode;
 use helpers::messageSIR_DESIR::*;
-use rand::{Rng};
+use rand::{Rng, RngExt};
 use sha2::Digest;
 use std::io;
 use std::net::Shutdown;
@@ -15,7 +15,7 @@ use tokio::net::TcpStream;
 use tokio::spawn;
 use tokio::sync::{Mutex, Notify};
 use std::collections::HashMap;
-
+use rand::distr::Alphanumeric;
 
 const ADDRESS: &str = "0.0.0.0:38550";
 
@@ -103,26 +103,16 @@ impl Server {
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					if check {
+						let token = Self::generate_token();
+
+
 						let database = self.database.clone();
-						let token: String = (0..32)
-							.map(|_| rand::rng().next_u32() as u8)
-							.map(|byte| format!("{:02x}", byte))
-							.collect();
-
-						let session = Session::new(token.clone(), username.clone(), 15 * 60);
-
+						let session = Session::new(token.clone(), username.clone(), 1 * 60);
 						self.sessions.lock().await.insert(token.clone(), session);
-
+						database.set_token(&username, &token);
 						let message = Messages::LoginOk(LoginOkMassage { token: token.clone() });
-						database.set_token(&username, "signup successful");
 						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
-						/* need to add a check when we add more things after the signup
-						if let Some(session) = self.sessions.lock().await.get_mut(&token)
-						{
-							session.reset_timer();
-						}
-						 */
 					}
 					else
 					{
@@ -180,15 +170,18 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						if check {
+							let token = Self::generate_token();
 							let database = self.database.clone();
-							let message = Messages::LoginOk(LoginOkMassage {
-								token: database.get_token(&username).unwrap(),
-							});
-							database.set_token(&username,"signup successful");
+							database.set_token(&username, &token);
+							let session = Session::new(token.clone(), username.clone(), 1 * 60);
+							self.sessions.lock().await.insert(token.clone(), session);
 
+							let message = Messages::LoginOk(LoginOkMassage { token });
 							let serialized = serialize_message(&message);
 							conn.write_all(&serialized).await?;
-						} else {
+						}
+
+						else {
 							let message = Messages::SignupDeny(SignupDenyMassage {
 								error: "failed to make user".to_string(),
 							});
@@ -220,27 +213,54 @@ impl Server {
 					conn.write_all(&serialized_message).await?;
 				}
 			}
-			else if let Messages::GetNodes = message {
-				let database = self.database.clone();
+			else if let Messages::GetNodes(get_nodes) = message
+			{
+				let token = get_nodes.token;
 
-				let nodes = tokio::task::spawn_blocking(move || {
-					database.get_nodes()
-				})
+				let mut sessions = self.sessions.lock().await;
+
+
+				let session = match sessions.get_mut(&token)
+				{
+
+					Some(session) => {
+						if session.is_expired()
+						{
+							let msg = Messages::NodeFail(NodeFailMessage::new("session expired".to_string()));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+						session
+					}
+					None => {
+						let msg = Messages::NodeFail(NodeFailMessage::new("invalid token".to_string()));
+						conn.write_all(&serialize_message(&msg)).await?;
+						return Ok(());
+					}
+				};
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("last activity: {} seconds ago", elapsed);
+
+				session.refresh();
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("ref time {:?}",elapsed);
+
+				drop(sessions);
+
+				let database = self.database.clone();
+				let nodes = tokio::task::spawn_blocking(move || { database.get_nodes() })
 					.await
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 
-				let addresses: Vec<Node> =
-					nodes.into_iter().map(|(node, _)| node).collect();
+				let addresses: Vec<Node> = nodes.into_iter().map(|(node, _)| node).collect();
 
-				let response = Messages::NodesList(
-					NodesListMessage::new(addresses)
-				);
+				let response = Messages::NodesList(NodesListMessage::new(addresses));
 
-				let serialized = serialize_message(&response);
-				conn.write_all(&serialized).await?;
+				conn.write_all(&serialize_message(&response)).await?;
 			}
-			else {
+			else
+			{
 				println!("{:?}", &buffer[..size]);
 			}
 		}
@@ -326,4 +346,13 @@ impl Server {
 			}
 		}
 	}
+
+	fn generate_token() -> String {
+		let token= (0..32)
+			.map(|_| rand::rng().next_u32() as u8)
+			.map(|byte| format!("{:02x}", byte))
+			.collect();
+		token
+	}
+
 }
