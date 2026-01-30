@@ -123,7 +123,7 @@ impl Client {
                 GET_NODES_OPTION => {
                     println!("Get nodes selected");
 
-                    let message = serialize_message(&Messages::GetNodes);
+					let message = serialize_message(&Messages::GetNodes(GetNodesMessage::new(self.token.clone())));
 
                     let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
                     stream.write_all(&message).await?;
