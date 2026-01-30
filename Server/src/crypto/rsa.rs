@@ -1,15 +1,20 @@
+use num_bigint::{BigUint, BigInt, ToBigInt};
+use num_traits::{One, Zero, FromPrimitive};
+use std::ops::{Shl, Shr};
+use rand::RngExt;
+
 #[derive(Debug, Clone)]
 pub struct PublicKey
 {
-    pub n: u64,
-    pub e: u64,
+    pub n: BigUint,
+    pub e: BigUint,
 }
 
 #[derive(Debug, Clone)]
 pub struct PrivateKey
 {
-    pub n: u64,
-    pub d: u64,
+    pub n: BigUint,
+    pub d: BigUint,
 }
 
 #[derive(Debug, Clone)]
@@ -19,48 +24,57 @@ pub struct KeyPair
     pub private: PrivateKey,
 }
 
-fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 {
-        a
+fn gcd(a: &BigUint, b: &BigUint) -> BigUint
+{
+    if b.is_zero()
+    {
+        a.clone()
     } else {
-        gcd(b, a % b)
+        gcd(b, &(a % b))
     }
 }
 
-fn mod_inverse(e: u64, phi: u64) -> u64
+fn mod_inverse(e: &BigUint, phi: &BigUint) -> BigUint
 {
-    let mut t: i64 = 0;
-    let mut new_t: i64 = 1;
-    let mut r: i64 = phi as i64;
-    let mut new_r: i64 = e as i64;
+    let mut t: BigInt = BigInt::zero();
+    let mut new_t: BigInt = BigInt::one();
+    let mut r: BigInt = phi.to_bigint().unwrap();
+    let mut new_r: BigInt = e.to_bigint().unwrap();
 
-    while new_r != 0
+    while !new_r.is_zero()
     {
-        let quotient = r / new_r;
-        (t, new_t) = (new_t, t - quotient * new_t);
-        (r, new_r) = (new_r, r - quotient * new_r);
+        let quotient = &r / &new_r;
+
+        let tmp_t = new_t.clone();
+        new_t = &t - &quotient * &new_t;
+        t = tmp_t;
+
+        let tmp_r = new_r.clone();
+        new_r = &r - &quotient * &new_r;
+        r = tmp_r;
     }
 
-    if t < 0
+    if t < BigInt::zero()
     {
-        t += phi as i64;
+        t = t + phi.to_bigint().unwrap();
     }
 
-    t as u64
+    t.to_biguint().unwrap()
 }
 
-fn mod_pow(mut base: u64, mut exp: u64, modu: u64) -> u64
+fn mod_pow(mut base: BigUint, mut exp: BigUint, modu: &BigUint) -> BigUint
 {
-    let mut result = 1;
+    let mut result = BigUint::one();
     base %= modu;
 
-    while exp > 0 {
-        if exp % 2 == 1
+    while !exp.is_zero()
+    {
+        if &exp & BigUint::one() == BigUint::one()
         {
-            result = (result * base) % modu;
+            result = (&result * &base) % modu;
         }
-        exp >>= 1;
-        base = (base * base) % modu;
+        exp = exp.shr(1u32);
+        base = (&base * &base) % modu;
     }
 
     result
@@ -68,32 +82,110 @@ fn mod_pow(mut base: u64, mut exp: u64, modu: u64) -> u64
 
 pub fn generate_keypair() -> KeyPair
 {
-    let p: u64 = 61;
-    let q: u64 = 53;
+    let p = generate_random_prime(128);
+    let q = generate_random_prime(128);
 
-    let n = p * q;
-    let phi = (p - 1) * (q - 1);
+    let n = &p * &q;
+    let phi = (&p - BigUint::one()) * (&q - BigUint::one());
 
-    let mut e = 17;
-    while gcd(e, phi) != 1 {
-        e += 2;
-    }
-
-    let d = mod_inverse(e, phi);
+    let e = BigUint::from(65537u32);
+    let d = mod_inverse(&e, &phi);
 
     KeyPair
     {
-        public: PublicKey { n, e },
+        public: PublicKey { n: n.clone(), e: e.clone() },
         private: PrivateKey { n, d },
     }
 }
 
-pub fn encrypt(message: u64, public_key: &PublicKey) -> u64
+pub fn encrypt(message: &BigUint, public_key: &PublicKey) -> BigUint
 {
-    mod_pow(message, public_key.e, public_key.n)
+    mod_pow(message.clone(), public_key.e.clone(), &public_key.n)
 }
 
-pub fn decrypt(ciphertext: u64, private_key: &PrivateKey) -> u64
+pub fn decrypt(ciphertext: &BigUint, private_key: &PrivateKey) -> BigUint
 {
-    mod_pow(ciphertext, private_key.d, private_key.n)
+    mod_pow(ciphertext.clone(), private_key.d.clone(), &private_key.n)
 }
+
+fn random_biguint(bits: usize) -> BigUint
+{
+    let mut rng = rand::thread_rng();
+    let bytes = (bits + 7) / 8;
+
+    let mut v = vec![0u8; bytes];
+    rng.fill(&mut v[..]);
+
+    let mut n = BigUint::from_bytes_be(&v);
+    n.set_bit((bits - 1) as u64, true);
+    n.set_bit(0u64, true);
+
+    n
+}
+
+fn is_probable_prime(n: &BigUint, k: u32) -> bool
+{
+    if *n <= BigUint::from(3u32)
+    {
+        return *n == BigUint::from(2u32) || *n == BigUint::from(3u32);
+    }
+    if n % 2u32 == BigUint::zero()
+    {
+        return false;
+    }
+
+    let mut d = n - 1u32;
+    let mut s = 0u32;
+    while &d % 2u32 == BigUint::zero()
+    {
+        d /= 2u32;
+        s += 1;
+    }
+
+    let mut rng = rand::rng();
+
+    'outer: for _ in 0..k
+    {
+        let mut a = random_biguint(n.bits() as usize);
+
+        let range = n.clone() - BigUint::from(3u32);
+        a %= &range;
+        a += BigUint::from(2u32);
+
+        let mut x = a.modpow(&d, n);
+
+        let n_minus_one = n.clone() - BigUint::from(1u32);
+
+        if x == BigUint::one() || x == n_minus_one
+        {
+            continue;
+        }
+
+        for _ in 0..(s - 1)
+        {
+            x = x.modpow(&BigUint::from(2u32), n);
+            if x == n_minus_one
+            {
+                continue 'outer;
+            }
+        }
+
+        return false;
+    }
+
+    true
+}
+
+pub fn generate_random_prime(bits: usize) -> BigUint
+{
+    loop
+    {
+        let candidate = random_biguint(bits);
+        if is_probable_prime(&candidate, 10)
+        {
+            return candidate;
+        }
+    }
+}
+
+
