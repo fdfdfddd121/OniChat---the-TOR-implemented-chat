@@ -49,12 +49,12 @@ const INV_S_BOX: [u8; S_BOX_SIZE] = [
 
 /// expands the key into the round keys
 /// # Arguments
-/// * `key` - key String
+/// * `key` - key byte vector
 /// # Returns
 /// vector of round keys represented as 2d arrays of bytes
-fn expand_key(key: &str) -> Vec<Vec<u8>> {
+fn expand_key(key: Vec<u8>) -> Vec<Vec<u8>> {
     let mut expanded_key: Vec<Vec<u8>> = Vec::new();
-    let key_bytes = key.as_bytes();
+    let key_bytes = key;
     for round in 0..=NUM_ROUNDS {
         let mut round_key:Vec<u8> = vec![0; BLOCK_BYTES];
         for i in 0..BLOCK_WORDS {
@@ -341,9 +341,9 @@ fn add_key_round(
 /// * `key` - key for encryption
 /// # Returns
 /// vector of bytes since most are out of range to be textual
-pub fn encrypt(plaintext: &str, key: &str) -> Vec<u8> {
-    let keys = expand_key(&key);
-    let mut cipher_text = add_key_round(Vec::from(plaintext), keys[0].clone());
+fn encrypt(plaintext: &Vec<u8>, key: &Vec<u8>) -> Vec<u8> {
+    let keys = expand_key(key.clone());
+    let mut cipher_text = add_key_round(plaintext.clone(), keys[0].clone());
     for round in 1..NUM_ROUNDS {
         cipher_text = add_key_round(mix_columns(shift_rows(sub_bytes(cipher_text))), keys[round].clone());
     }
@@ -376,12 +376,129 @@ fn gf2pow128_mul(num: u128, multiplier: u128) -> u128 {
 	product
 }
 
-fn ghash(hashkey: Vec<u8>, auth_data: Vec<u8>, cipher_text: Vec<u8>) -> Vec<u8>
+fn ghash(hashkey: &Vec<u8>, auth_data: &Vec<u8>, cipher_text: &Vec<u8>) -> u128
 {
-	let mut hash = vec![0;((auth_data.len() + BLOCK_BYTES - 1)/BLOCK_BYTES)+((cipher_text.len() + BLOCK_BYTES - 1)/BLOCK_BYTES)+1];
+	let hash_num = u128::from_be_bytes(hashkey.as_slice().try_into().unwrap());
+	let auth_block_num = (auth_data.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
+	let rem = auth_data.len() % BLOCK_BYTES;
+	let padding_auth = if rem == 0 { 0 } else { BLOCK_BYTES - rem };
+
+	let cipher_block_num = (cipher_text.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
+	let rem = cipher_text.len() % BLOCK_BYTES;
+	let padding_cipher = if rem == 0 { 0 } else { BLOCK_BYTES - rem };
+	let aad_bits = (auth_data.len() as u64) * 8;
+	let ct_bits  = (cipher_text.len() as u64) * 8;
+	
+	let mut length_block = [0u8; 16];
+	length_block[..8].copy_from_slice(&aad_bits.to_be_bytes());
+	length_block[8..].copy_from_slice(&ct_bits.to_be_bytes());
+
+	let mut hash = vec![0;auth_block_num+cipher_block_num+2];
+	for i in 0..hash.len()
+	{
+		if  i==0 {hash[i]=0}
+		else if i>0 && i<auth_block_num {hash[i]=gf2pow128_mul((hash[i-1]^u128::from_be_bytes((&auth_data[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES]).try_into().unwrap())),hash_num);}
+		else if i==auth_block_num {
+			let mut padded_auth = auth_data[(i-1)*BLOCK_BYTES..].to_vec();
+			padded_auth.append(&mut vec![0; padding_auth]);
+			hash[i]=gf2pow128_mul((hash[i-1]^u128::from_be_bytes((padded_auth.as_slice()).try_into().unwrap())),hash_num);
+		}
+		else if i>auth_block_num && i<auth_block_num+cipher_block_num {hash[i]=gf2pow128_mul((hash[i-1]^u128::from_be_bytes((&cipher_text[(i-auth_block_num-1)*BLOCK_BYTES..(i-auth_block_num)*BLOCK_BYTES]).try_into().unwrap())),hash_num);}
+		else if i==auth_block_num+cipher_block_num {
+			let mut padded_cipher = cipher_text[(i-auth_block_num-1)*BLOCK_BYTES..].to_vec();
+			padded_cipher.append(&mut vec![0; padding_cipher]);
+			hash[i]=gf2pow128_mul((hash[i-1]^u128::from_be_bytes((padded_cipher.as_slice()).try_into().unwrap())),hash_num);
+		}
+		else if i==auth_block_num+cipher_block_num+1 {hash[i]=gf2pow128_mul((hash[i-1]^u128::from_be_bytes((length_block))),hash_num);}
+	}
 	
 	
-	hash
+	hash.last().unwrap().clone()
+}
+
+pub fn auth_encrypt(key:&str,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (Vec<u8>, Vec<u8>)
+{
+	let block_num = (plaintext.as_bytes().len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
+	let rem = plaintext.as_bytes().len() % BLOCK_BYTES;
+	let block_bytes = if rem == 0 { 16 } else { rem };
+	let mut ciphertext = vec![0; plaintext.as_bytes().len()];
+	
+	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.as_bytes().to_vec());
+	let init_counter = {
+		if nonce.as_bytes().len()==BLOCK_WORDS*3{
+		let mut counter = nonce.as_bytes().to_vec();
+		counter.append(&mut 1u32.to_be_bytes().to_vec());
+		counter
+		}
+		else {
+			ghash(&hashkey, &Vec::new(), &nonce.as_bytes().to_vec()).to_be_bytes().to_vec()
+		}
+	};
+	let mut counter = init_counter.clone();
+	let key_bytes = key.as_bytes().to_vec();
+	for i in 1..=block_num {
+		let mut new_counter = u32::from_be_bytes(counter[BLOCK_WORDS*3..].try_into().unwrap());
+		new_counter = new_counter.wrapping_add(1); //compact +1 mod 2^32 to be one line
+		counter[BLOCK_WORDS*3..].copy_from_slice(new_counter.to_be_bytes().as_slice());
+		if i!=block_num {
+			let plain_bytes = plaintext.as_bytes()[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES].to_vec();
+			ciphertext[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES].copy_from_slice((u128::from_be_bytes(plain_bytes.try_into().unwrap()) ^ u128::from_be_bytes(encrypt(&counter, &key_bytes).try_into().unwrap())).to_be_bytes().as_slice());
+		}
+	}
+	let mut plain_bytes = plaintext.as_bytes()[(block_num-1)*BLOCK_BYTES..].to_vec();
+	plain_bytes.resize(BLOCK_BYTES, 0);
+	let mut fixed_last = encrypt(&counter, &key_bytes)[..block_bytes].to_vec();
+	fixed_last.resize(BLOCK_BYTES, 0);
+	
+	ciphertext[(block_num-1)*BLOCK_BYTES..((block_num-1)*BLOCK_BYTES + block_bytes)].copy_from_slice(&(u128::from_be_bytes(plain_bytes.try_into().unwrap()) ^ u128::from_be_bytes(fixed_last.try_into().unwrap())).to_be_bytes()[..block_bytes]);
+	
+	let auth_tag = (ghash(&hashkey, &auth_data, &ciphertext) ^ u128::from_be_bytes(encrypt(&init_counter, &key_bytes).try_into().unwrap())).to_be_bytes().to_vec();
+	
+	(ciphertext, auth_tag)
+}
+
+pub fn auth_decrypt(key:&str, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<u8>, auth_tag: &Vec<u8>) -> Vec<u8>
+{
+	let block_num = (ciphertext.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
+		let rem = ciphertext.len() % BLOCK_BYTES;
+	let block_bytes = if rem == 0 { 16 } else { rem };
+	let mut plaintext = vec![0; ciphertext.len()];
+	
+	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.as_bytes().to_vec());
+	let init_counter = {
+		if nonce.as_bytes().len()==BLOCK_WORDS*3{
+			let mut counter = nonce.as_bytes().to_vec();
+			counter.append(&mut 1u32.to_be_bytes().to_vec());
+			counter
+		}
+		else {
+			ghash(&hashkey, &Vec::new(), &nonce.as_bytes().to_vec()).to_be_bytes().to_vec()
+		}
+	};
+	let key_bytes = key.as_bytes().to_vec();
+	let auth_check = (ghash(&hashkey, &auth_data, &ciphertext.to_vec()) ^ u128::from_be_bytes(encrypt(&init_counter, &key_bytes).try_into().unwrap())).to_be_bytes().to_vec();
+	if(auth_check.eq(auth_tag)) {
+		let mut counter = init_counter.clone();
+		for i in 1..=block_num {
+			let mut new_counter = u32::from_be_bytes(counter[BLOCK_WORDS * 3..].try_into().unwrap());
+			new_counter = new_counter.wrapping_add(1); //compact +1 mod 2^32 to be one line
+			counter[BLOCK_WORDS * 3..].copy_from_slice(new_counter.to_be_bytes().as_slice());
+			if i != block_num {
+				let cipher_bytes = ciphertext[(i - 1) * BLOCK_BYTES..i * BLOCK_BYTES].to_vec();
+				plaintext[(i - 1) * BLOCK_BYTES..i * BLOCK_BYTES].copy_from_slice((u128::from_be_bytes(cipher_bytes.try_into().unwrap()) ^ u128::from_be_bytes(encrypt(&counter, &key_bytes).try_into().unwrap())).to_be_bytes().as_slice());
+			}
+		}
+		let mut cipher_bytes = ciphertext[(block_num - 1) * BLOCK_BYTES..].to_vec();
+		cipher_bytes.resize(BLOCK_BYTES, 0);
+		let mut fixed_last = encrypt(&counter, &key_bytes)[..block_bytes].to_vec();
+		fixed_last.resize(BLOCK_BYTES, 0);
+		
+		plaintext[(block_num - 1) * BLOCK_BYTES..((block_num-1)*BLOCK_BYTES + block_bytes)].copy_from_slice(&(u128::from_be_bytes(cipher_bytes.try_into().unwrap()) ^ u128::from_be_bytes(fixed_last.try_into().unwrap())).to_be_bytes()[..block_bytes]);
+		
+		
+		return plaintext
+	}
+	vec![0u8; BLOCK_BYTES]
 }
 
 // /// decrypts a vector of 2d arrays of bytes using a key
@@ -404,11 +521,26 @@ fn ghash(hashkey: Vec<u8>, auth_data: Vec<u8>, cipher_text: Vec<u8>) -> Vec<u8>
 //     String::from_utf8(block_text).unwrap()
 // } deprecated in GCM
 #[cfg(test)]
-mod test{
+mod test {
 	use super::*;
+	
 	#[test]
-fn main() {
-	let encrypted = encrypt("hi this is a test", "12345678123456781234567812345678");
-	println!("after the func {:?}", encrypted);
-	//println!("after the inv func {:?}", decrypt(encrypted, "12345678123456781234567812345678"));
-}}
+	fn auth_encrypt_decrypt_test() {
+		let key = "hgOtsNE1dXDVLnOTbzlaBjGVnrnRESj9";
+		let nonce = "0quKOPiVWq4qVRux";
+		let plaintext = "hi test me aes";
+		let auth_data = vec![];
+		
+		// Encrypt
+		let (ciphertext, tag) = auth_encrypt(key, nonce, plaintext, &auth_data.clone());
+		println!("Ciphertext: {:X?}", ciphertext);
+		println!("Auth tag: {:X?}", tag);
+		
+		// Decrypt
+		let decrypted = auth_decrypt(key, nonce, &ciphertext, &auth_data, &tag);
+		println!("Decrypted: {:?}", String::from_utf8_lossy(&decrypted));
+		
+		// Check equality
+		assert_eq!(plaintext.as_bytes(), &decrypted[..]);
+	}
+}
