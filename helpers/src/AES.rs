@@ -1,5 +1,7 @@
+use std::ptr::hash;
+use sha2::Digest;
 const KEY_BITS: usize = 256; //how long the key is in bits. same as the AES version you want
-const KEY_BYTES: usize = KEY_BITS / 8; //how long the key is in bytes. used for checking if the key input is the correct length
+pub const KEY_BYTES: usize = KEY_BITS / 8; //how long the key is in bytes. used for checking if the key input is the correct length
 const KEY_WORDS: usize = KEY_BITS / 32; //the amount of four byte groups are in the key. used for expand_key
 const AES192_WORD_NUM: usize = 6; //the number of four byte groups in a 196 bit key. used for special case in expand_key
 const NUM_ROUNDS: usize = KEY_WORDS + 6; //the number of rounds the text goes through until it's fully encrypted
@@ -499,6 +501,80 @@ pub fn auth_decrypt(key:&str, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<
 		return plaintext
 	}
 	vec![0u8; BLOCK_BYTES]
+}
+
+//hash for key deriving
+//key is a hash key and text is the data to hash
+fn HMAC(key:&Vec<u8>, text:&Vec<u8>) -> Vec<u8>
+{
+	const BLOCK_SIZE: usize = 64;
+	let hkey = {
+		if key.len() > BLOCK_SIZE{
+		    let mut hasher = sha2::Sha256::new();
+			hasher.update(key.clone());
+			let mut hash =  hasher.finalize().as_slice().to_vec();
+			hash.append(&mut vec![0u8; BLOCK_SIZE - hash.len()]);
+			hash
+		}
+		else if key.len() < BLOCK_SIZE{
+			let mut concated = key.clone();
+			concated.append(&mut vec![0u8; BLOCK_SIZE - key.len()]);
+			concated
+		}
+		else{
+			key.clone()
+		}
+	};
+	
+	let opad_key = {
+		let mut xored = Vec::new();
+		for i in 0..BLOCK_SIZE {
+		xored.push(hkey[i] ^ 0x5cu8);
+		}
+		xored
+	};
+	let ipad_key = {
+		let mut xored = Vec::new();
+		for i in 0..BLOCK_SIZE {
+			xored.push(hkey[i] ^ 0x36u8);
+		}
+		xored.append(&mut text.clone());
+		xored
+	};
+	let mut hasher = sha2::Sha256::new();
+	hasher.update(ipad_key);
+	let mut hash = hasher.finalize().as_slice().to_vec();
+	let mut block = opad_key;
+	block.append(&mut hash);
+	hasher = sha2::Sha256::new();
+	hasher.update(&block);
+	hasher.finalize().as_slice().to_vec()
+}
+
+//expands the partly random key into a full aes key of length given
+fn HKDF_expand(part_random_key:&Vec<u8>, info:&Vec<u8>, key_length:usize) -> Vec<u8>
+{
+	let mut out_key = Vec::with_capacity(key_length);
+	let mut hmac = Vec::new();
+	for i in 1..=key_length.div_ceil(sha2::Sha256::output_size()) {
+		let mut data = hmac.clone();
+		data.append(&mut info.clone());
+		data.push(i as u8);
+		
+		hmac = HMAC(part_random_key, &data);
+		out_key.append(&mut hmac.clone());
+	}
+	
+	out_key.truncate(key_length);
+	out_key
+}
+
+//turns a diffie-hellman key into a valid aes key
+//salt is a random vector of bytes and info is the data of the node/user so on
+pub fn HKDF(diffie_key:&Vec<u8>,salt:&Vec<u8>, info:&Vec<u8>, key_length:usize) -> Vec<u8>
+{
+	let part_random_key = HMAC(&salt, &diffie_key);
+	HKDF_expand(&part_random_key, &info, key_length)
 }
 
 // /// decrypts a vector of 2d arrays of bytes using a key
