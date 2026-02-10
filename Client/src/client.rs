@@ -3,13 +3,14 @@ use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use rand;
 use rand::Rng;
-use helpers::messageSIR_DESIR::*;
-use helpers::messageSIR_DESIR::Messages::NotAMessage;
+use num_bigint::BigUint;
+use helpers::{messageSIR_DESIR::*,RSA,Diffie_Hellman,AES,messageSIR_DESIR::Messages::NotAMessage};
 
 pub struct Client{
 	nodes: Vec<Node>,
 	conversations: HashMap<usize, TcpStream>,
 	circuit_table: HashMap<usize, Vec<Node>>,
+	key_table: HashMap<usize, Vec<BigUint>>,
 	token: String
 }
 

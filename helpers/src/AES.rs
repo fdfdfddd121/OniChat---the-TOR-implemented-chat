@@ -418,14 +418,14 @@ fn ghash(hashkey: &Vec<u8>, auth_data: &Vec<u8>, cipher_text: &Vec<u8>) -> u128
 	hash.last().unwrap().clone()
 }
 
-pub fn auth_encrypt(key:&str,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (Vec<u8>, Vec<u8>)
+pub fn auth_encrypt(key:&Vec<u8>,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (Vec<u8>, Vec<u8>)
 {
 	let block_num = (plaintext.as_bytes().len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
 	let rem = plaintext.as_bytes().len() % BLOCK_BYTES;
 	let block_bytes = if rem == 0 { 16 } else { rem };
 	let mut ciphertext = vec![0; plaintext.as_bytes().len()];
 	
-	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.as_bytes().to_vec());
+	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.to_vec());
 	let init_counter = {
 		if nonce.as_bytes().len()==BLOCK_WORDS*3{
 		let mut counter = nonce.as_bytes().to_vec();
@@ -437,7 +437,7 @@ pub fn auth_encrypt(key:&str,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (
 		}
 	};
 	let mut counter = init_counter.clone();
-	let key_bytes = key.as_bytes().to_vec();
+	let key_bytes = key.to_vec();
 	for i in 1..=block_num {
 		let mut new_counter = u32::from_be_bytes(counter[BLOCK_WORDS*3..].try_into().unwrap());
 		new_counter = new_counter.wrapping_add(1); //compact +1 mod 2^32 to be one line
@@ -459,14 +459,14 @@ pub fn auth_encrypt(key:&str,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (
 	(ciphertext, auth_tag)
 }
 
-pub fn auth_decrypt(key:&str, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<u8>, auth_tag: &Vec<u8>) -> Vec<u8>
+pub fn auth_decrypt(key:&Vec<u8>, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<u8>, auth_tag: &Vec<u8>) -> Vec<u8>
 {
 	let block_num = (ciphertext.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
 		let rem = ciphertext.len() % BLOCK_BYTES;
 	let block_bytes = if rem == 0 { 16 } else { rem };
 	let mut plaintext = vec![0; ciphertext.len()];
 	
-	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.as_bytes().to_vec());
+	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.to_vec());
 	let init_counter = {
 		if nonce.as_bytes().len()==BLOCK_WORDS*3{
 			let mut counter = nonce.as_bytes().to_vec();
@@ -477,7 +477,7 @@ pub fn auth_decrypt(key:&str, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<
 			ghash(&hashkey, &Vec::new(), &nonce.as_bytes().to_vec()).to_be_bytes().to_vec()
 		}
 	};
-	let key_bytes = key.as_bytes().to_vec();
+	let key_bytes = key.to_vec();
 	let auth_check = (ghash(&hashkey, &auth_data, &ciphertext.to_vec()) ^ u128::from_be_bytes(encrypt(&init_counter, &key_bytes).try_into().unwrap())).to_be_bytes().to_vec();
 	if(auth_check.eq(auth_tag)) {
 		let mut counter = init_counter.clone();
@@ -608,12 +608,12 @@ mod test {
 		let auth_data = vec![];
 		
 		// Encrypt
-		let (ciphertext, tag) = auth_encrypt(key, nonce, plaintext, &auth_data.clone());
+		let (ciphertext, tag) = auth_encrypt(&key.as_bytes().to_vec(), nonce, plaintext, &auth_data.clone());
 		println!("Ciphertext: {:X?}", ciphertext);
 		println!("Auth tag: {:X?}", tag);
 		
 		// Decrypt
-		let decrypted = auth_decrypt(key, nonce, &ciphertext, &auth_data, &tag);
+		let decrypted = auth_decrypt(&key.as_bytes().to_vec(), nonce, &ciphertext, &auth_data, &tag);
 		println!("Decrypted: {:?}", String::from_utf8_lossy(&decrypted));
 		
 		// Check equality

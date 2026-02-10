@@ -1,7 +1,8 @@
 use num_bigint::{BigUint, BigInt, ToBigInt};
 use num_traits::{One, Zero, FromPrimitive};
 use std::ops::{Shl, Shr};
-use rand::RngExt;
+use rand::{Rng};
+use rand::rngs::OsRng;
 
 #[derive(Debug, Clone)]
 pub struct PublicKey
@@ -97,20 +98,15 @@ pub fn generate_keypair() -> KeyPair
         private: PrivateKey { n, d },
     }
 }
-
-pub fn encrypt(message: &BigUint, public_key: &PublicKey) -> BigUint
+//can turn into one cause of symmetry
+pub fn encrypt_decrypt_certificate(message: &BigUint, public_key: &PublicKey) -> BigUint
 {
     mod_pow(message.clone(), public_key.e.clone(), &public_key.n)
 }
 
-pub fn decrypt(ciphertext: &BigUint, private_key: &PrivateKey) -> BigUint
-{
-    mod_pow(ciphertext.clone(), private_key.d.clone(), &private_key.n)
-}
-
 fn random_biguint(bits: usize) -> BigUint
 {
-    let mut rng = rand::thread_rng();
+    let mut rng = OsRng;
     let bytes = (bits + 7) / 8;
 
     let mut v = vec![0u8; bytes];
@@ -141,9 +137,7 @@ fn is_probable_prime(n: &BigUint, k: u32) -> bool
         d /= 2u32;
         s += 1;
     }
-
-    let mut rng = rand::rng();
-
+	
     'outer: for _ in 0..k
     {
         let mut a = random_biguint(n.bits() as usize);

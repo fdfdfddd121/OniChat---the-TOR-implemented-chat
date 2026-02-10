@@ -4,7 +4,6 @@ use crate::server::Server;
 
 mod server;
 mod database;
-mod crypto;
 mod session;
 
 //runs the server

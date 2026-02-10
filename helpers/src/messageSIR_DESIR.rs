@@ -1,3 +1,4 @@
+use num_traits::ToBytes;
 
 pub mod message_codes
 {
@@ -186,20 +187,23 @@ impl GetNodesMessage {
 #[derive(Debug)]
 pub struct CreateCircuitMessage {
 	pub circ_id: usize,
+	pub public_secret: Vec<u8>,
 }
 impl CreateCircuitMessage {
-	pub fn new(circ_id: usize) -> CreateCircuitMessage {
-		CreateCircuitMessage {circ_id}
+	pub fn new(circ_id: usize, public_secret:Vec<u8>) -> CreateCircuitMessage {
+		CreateCircuitMessage {circ_id, public_secret}
 	}
 }
 
 #[derive(Debug)]
 pub struct OkCircuitMessage{
 	pub status: u8,
+	pub public_secret: Vec<u8>,
+	pub certificate: Vec<u8>,
 }
 impl OkCircuitMessage {
-	pub fn new(status: u8) -> OkCircuitMessage {
-		OkCircuitMessage{status}
+	pub fn new(status: u8, public_secret:Vec<u8>, certificate:Vec<u8>) -> OkCircuitMessage {
+		OkCircuitMessage{status, public_secret, certificate}
 	}
 }
 
@@ -207,20 +211,23 @@ impl OkCircuitMessage {
 pub struct ExtendCircuitMessage{
 	pub address: String,
 	pub circ_id: usize,
+	pub public_secret: Vec<u8>,
 }
 impl ExtendCircuitMessage {
-	pub fn new(address: String, from: usize) -> ExtendCircuitMessage {
-		ExtendCircuitMessage{address, circ_id: from}
+	pub fn new(address: String, from: usize, public_secret: Vec<u8>) -> ExtendCircuitMessage {
+		ExtendCircuitMessage{address, circ_id: from, public_secret}
 	}
 }
 
 #[derive(Debug)]
 pub struct OkExtendCircuitMessage{
 	pub status: u8,
+	pub public_secret: Vec<u8>,
+	pub certificate: Vec<u8>,
 }
 impl OkExtendCircuitMessage {
-	pub fn new(status: u8) -> OkExtendCircuitMessage {
-		OkExtendCircuitMessage{status}
+	pub fn new(status: u8, public_secret: Vec<u8>, certificate:Vec<u8>) -> OkExtendCircuitMessage {
+		OkExtendCircuitMessage{status, public_secret, certificate}
 	}
 }
 
@@ -252,19 +259,19 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 	let header_code = message[HEADER_CODE_IDX];
 	match header_code {
 		message_codes::LOGIN_REQ => {
-			const HEADER_NAME_SIZE_IDX : usize = 1;
-			const HEADER_PASS_SIZE_IDX : usize = 2;
-			const HEADER_SIZE: usize = 3;
-			let user_size = message[HEADER_NAME_SIZE_IDX] as usize;
-			let pass_size = message[HEADER_PASS_SIZE_IDX] as usize;
-			let username = String::from_utf8(message[HEADER_SIZE..user_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e| {
+			const HEADER_SIZE: usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			
+			let username = String::from_utf8(fields[0].clone()).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
-			let password = String::from_utf8(message[user_size+HEADER_SIZE..pass_size+user_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e|{
+			let password = String::from_utf8(fields[1].clone()).unwrap_or_else(|e|{
 				println!("{e:?}");
 				String::new()
 			});
+			
+			
 			Messages::LoginReq(LoginReqMassage::new(username, password))
 		},
 		message_codes::LOGIN_DENY => {
@@ -284,26 +291,23 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::LoginOk(LoginOkMassage::new(token))
 		},
 		message_codes::SIGNUP_REQ => {
-			let user_size = message[HEADER_CODE_IDX + 1] as usize;
-			let pass_size = message[HEADER_CODE_IDX + 2] as usize;
-			let pass_conf_size = message[HEADER_CODE_IDX + 3] as usize;
-			
+			let fields = pop_with_usize_len(&message[1..], 3);
 			let username = String::from_utf8(
-				message[HEADER_CODE_IDX + 4..HEADER_CODE_IDX + 4 + user_size].to_vec()
+				fields[0].clone()
 			).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
 			
 			let password = String::from_utf8(
-				message[HEADER_CODE_IDX + 4 + user_size..HEADER_CODE_IDX + 4 + user_size + pass_size].to_vec()
+				fields[1].clone()
 			).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
 			
 			let password_confirmation = String::from_utf8(
-				message[HEADER_CODE_IDX + 4 + user_size + pass_size..HEADER_CODE_IDX + 4 + user_size + pass_size + pass_conf_size].to_vec()
+				fields[2].clone()
 			).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
@@ -319,17 +323,15 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::SignupDeny(SignupDenyMassage::new(error_msg))
 		}
 		message_codes::ADD_NODE => {
-			const HEADER_ADDRESS_SIZE_IDX : usize = 1;
-			const HEADER_TYPE_SIZE_IDX : usize = 2;
-			const HEADER_SIZE: usize = 3;
+			const HEADER_SIZE: usize = 1;
 			
-			let address_size = message[HEADER_ADDRESS_SIZE_IDX] as usize;
-			let type_size = message[HEADER_TYPE_SIZE_IDX] as usize;
-			let address = String::from_utf8(message[HEADER_SIZE..address_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e| {
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			
+			let address = String::from_utf8(fields[0].clone()).unwrap_or_else(|e| {
 				println!("{e:?}");
 				String::new()
 			});
-			let node_type = String::from_utf8(message[address_size+HEADER_SIZE..type_size+address_size+HEADER_SIZE].to_vec()).unwrap_or_else(|e|{
+			let node_type = String::from_utf8(fields[1].clone()).unwrap_or_else(|e|{
 				println!("{e:?}");
 				String::new()
 			});
@@ -360,39 +362,51 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::GetNodes(GetNodesMessage::new(token))
 		}
 		message_codes::NODES_LIST => {
-			let mut nodes = Vec::new();
 			let vec_length = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
-			let mut i = USIZE_SIZE;
-			for _ in 0.. vec_length {
-				let address_length = usize::from_be_bytes(message[i+1..=i+USIZE_SIZE].try_into().unwrap());
-				i = i+USIZE_SIZE;
-				let address = String::from_utf8(message[i+1..=i+address_length].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
-				i += address_length;
-				let type_length = usize::from_be_bytes(message[i + 1..=USIZE_SIZE + i].try_into().unwrap());
-				i = i+USIZE_SIZE;
-				let types = String::from_utf8(message[i + 1..=i + type_length].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
-				i += type_length;
-				nodes.push(Node::new(address, types));
+			let mut i = USIZE_SIZE + 1; // start after the vec length
+			
+			let mut nodes = Vec::with_capacity(vec_length);
+			
+			for _ in 0..vec_length {
+				// slice the remaining bytes starting at i
+				let remaining = &message[i..];
+				
+				// pop the two fields (address, type)
+				let fields = pop_with_usize_len(remaining, 2);
+				
+				let address = String::from_utf8(fields[0].clone()).unwrap_or_default();
+				let node_type = String::from_utf8(fields[1].clone()).unwrap_or_default();
+				
+				nodes.push(Node::new(address, node_type));
+				
+				// advance for each field we have
+				i += fields.iter().map(|f| f.len() + USIZE_SIZE).sum::<usize>();
 			}
-
+			
 			Messages::NodesList(NodesListMessage::new(nodes))
 		}
+
 		message_codes::CREATE_CIRCUIT => {
-			let id = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
-			Messages::CreateCircuit(CreateCircuitMessage::new(id))
+			let fields = pop_with_usize_len(&message[1..], 2);
+			let id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			let public_secret = fields[1].clone();
+			Messages::CreateCircuit(CreateCircuitMessage::new(id, public_secret))
 		}
 		message_codes::OK_CIRCUIT => {
 			let status = message[1];
-			Messages::OkCircuit(OkCircuitMessage::new(status))
+			let fields = pop_with_usize_len(&message[2..], 2);
+			Messages::OkCircuit(OkCircuitMessage::new(status, fields[0].clone(),fields[1].clone()))
 		}
 		message_codes::EXTEND_CIRCUIT => {
-			let circ_id_from = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
-			let address = String::from_utf8(message[USIZE_SIZE+1..].try_into().unwrap()).unwrap_or_else(|e|{String::new()});
-			Messages::ExtendCircuit(ExtendCircuitMessage::new(address,circ_id_from))
+			let fields = pop_with_usize_len(&message[1..], 3);
+			let circ_id_from = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			let address = String::from_utf8(fields[1].clone()).unwrap_or_else(|e|{String::new()});
+			Messages::ExtendCircuit(ExtendCircuitMessage::new(address,circ_id_from,fields[2].clone()))
 		}
 		message_codes::OK_EXTEND_CIRCUIT => {
 			let status = message[1];
-			Messages::OkExtendCircuit(OkExtendCircuitMessage::new(status))
+			let fields = pop_with_usize_len(&message[2..], 2);
+			Messages::OkExtendCircuit(OkExtendCircuitMessage::new(status, fields[0].clone(),fields[1].clone()))
 		}
 		message_codes::DELETE_CIRCUIT => {
 			let circ_id_from = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
@@ -407,6 +421,27 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 		}
 	}
 }
+
+//gets the data according to convention
+fn pop_with_usize_len(buf: &[u8], field_count: usize) -> Vec<Vec<u8>> {
+	let mut out = Vec::with_capacity(field_count);
+	let mut offset = 0;
+	
+	for _ in 0..field_count {
+		// read the next `usize` bytes as the length
+		let len_bytes = &buf[offset..offset + size_of::<usize>()];
+		let len = usize::from_be_bytes(len_bytes.try_into().unwrap());
+		offset += size_of::<usize>();
+		
+		// then read the actual field
+		let end = offset + len;
+		out.push(buf[offset..end].to_vec());
+		offset = end;
+	}
+	
+	out // Vec of fields + bytes consumed
+}
+
 
 //turns a message of any type into a byte vector
 pub fn serialize_message(message: &Messages) -> Vec<u8>
@@ -480,42 +515,17 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			serialized.append(&mut error);
 		},
 		Messages::LoginReq(message_spec) => {
-			let user_size = message_spec.username.len();
-			let pass_size = message_spec.password.len();
-			let mut username = Vec::from(&message_spec.username[..]);
-			let mut password = Vec::from(&message_spec.password[..]);
-			serialized.push(user_size as u8);
-			serialized.push(pass_size as u8);
-			serialized.append(&mut username);
-			serialized.append(&mut password);
+			push_with_custom_len(&mut serialized, &[message_spec.username.as_ref(), message_spec.password.as_ref()]);
 		},
 		Messages::SignupReq(message_spec) => {
-			let user_size = message_spec.username.len();
-			let pass_size = message_spec.password.len();
-			let pass_conf_size = message_spec.password_confirmation.len();
-			let mut username = Vec::from(&message_spec.username[..]);
-			let mut password = Vec::from(&message_spec.password[..]);
-			let mut password_confirmation = Vec::from(&message_spec.password_confirmation[..]);
-			serialized.push(user_size as u8);
-			serialized.push(pass_size as u8);
-			serialized.push(pass_conf_size as u8);
-			serialized.append(&mut username);
-			serialized.append(&mut password);
-			serialized.append(&mut password_confirmation);
+			push_with_custom_len(&mut serialized, &[message_spec.username.as_ref(), message_spec.password.as_ref(), message_spec.password_confirmation.as_ref()]);
 		},
 		Messages::SignupDeny(message_spec) => {
 			let mut error = Vec::from(&message_spec.error[..]);
 			serialized.append(&mut error);
 		},
 		Messages::AddNode(message_spec) => {
-			let address_size = message_spec.address.len();
-			let type_size = message_spec.node_type.len();
-			let mut address = Vec::from(&message_spec.address[..]);
-			let mut node_type = Vec::from(&message_spec.node_type[..]);
-			serialized.push(address_size as u8);
-			serialized.push(type_size as u8);
-			serialized.append(&mut address);
-			serialized.append(&mut node_type);
+			push_with_custom_len(&mut serialized, &[message_spec.address.as_ref(), message_spec.node_type.as_ref()]);
 		},
 		Messages::NodeFail(message_spec) => {
 			let mut error = Vec::from(&message_spec.error[..]);
@@ -535,29 +545,22 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			let length = message_spec.nodes.len();
 			serialized.append(&mut length.to_be_bytes().to_vec());
 			for node in &message_spec.nodes {
-				let address = node.address.as_bytes();
-				let address_len = address.len();
-				serialized.append(address_len.to_be_bytes().to_vec().as_mut());
-				serialized.append(address.to_vec().as_mut());
-				
-				let types = node.node_type.as_bytes();
-				let types_len = types.len();
-				serialized.append(types_len.to_be_bytes().to_vec().as_mut());
-				serialized.append(types.to_vec().as_mut());
+				push_with_custom_len(&mut serialized, &[node.address.as_ref(), node.node_type.as_ref()]);
 			}
 		},
 		Messages::CreateCircuit(message_spec) => {
-			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(),message_spec.public_secret.as_ref()]);
 		},
 		Messages::OkCircuit(message_spec) => {
 			serialized.push(message_spec.status);
+			push_with_custom_len(&mut serialized, &[message_spec.public_secret.as_ref(),message_spec.certificate.as_ref()]);
 		},
 		Messages::ExtendCircuit(message_spec) => {
-			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
-			serialized.append(&mut message_spec.address.as_bytes().to_vec());
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(), message_spec.address.as_ref(),message_spec.public_secret.as_ref()]);
 		},
 		Messages::OkExtendCircuit(message_spec) => {
 			serialized.push(message_spec.status);
+			push_with_custom_len(&mut serialized, &[message_spec.public_secret.as_ref(),message_spec.certificate.as_ref()]);
 		},
 		Messages::DeleteCircuit(message_spec) => {
 			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
@@ -570,3 +573,16 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 	serialized.splice(0..0, size.iter().cloned());
 	serialized
 }
+
+//pushes the data by convention
+fn push_with_custom_len(buf: &mut Vec<u8>, fields: &[&[u8]]) {
+	for field in fields {
+		let len = field.len();
+		buf.extend_from_slice(&len.to_be_bytes());
+	}
+	
+	for field in fields {
+		buf.extend_from_slice(field);
+	}
+}
+
