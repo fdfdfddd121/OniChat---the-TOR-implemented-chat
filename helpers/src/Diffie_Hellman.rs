@@ -31,9 +31,7 @@ pub fn compute_public_secret(private_secret:&BigUint) -> Vec<u8> {
 	generator.modpow(private_secret, &prime).to_bytes_be()
 }
 
-pub fn compute_shared_secret(peer_public: &BigUint,
-	private_secret: &BigUint,
-) -> Vec<u8> {
+pub fn compute_shared_secret(private_secret: &BigUint, peer_public: &BigUint, ) -> Vec<u8> {
 	let p = ffdhe2048_prime();
 	peer_public.modpow(&private_secret, &p).to_bytes_be()
 }

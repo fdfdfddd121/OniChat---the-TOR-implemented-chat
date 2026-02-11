@@ -2,15 +2,15 @@ use std::collections::HashMap;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use rand;
-use rand::Rng;
+use rand::{rng, Rng, RngCore};
 use num_bigint::BigUint;
 use helpers::{messageSIR_DESIR::*,RSA,Diffie_Hellman,AES,messageSIR_DESIR::Messages::NotAMessage};
+use helpers::AES::KEY_BYTES;
 
 pub struct Client{
 	nodes: Vec<Node>,
 	conversations: HashMap<usize, TcpStream>,
-	circuit_table: HashMap<usize, Vec<Node>>,
-	key_table: HashMap<usize, Vec<BigUint>>,
+	circuit_table: HashMap<usize, Vec<(Node,BigUint)>>, //node and key
 	token: String
 }
 
@@ -27,7 +27,7 @@ impl Client {
 
     pub fn new() -> Self {
 	    let string = String::from("");
-        Self{token: string, nodes: Vec::new(), conversations: HashMap::new(), circuit_table: HashMap::new() }
+        Self{token: string, nodes: Vec::new(), conversations: HashMap::new(), circuit_table: HashMap::new(), }
     }
 	
 	//runs the client and gets input
@@ -169,7 +169,11 @@ impl Client {
 					            break;
 				            }
 			            }
-			            stream.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: id }))).await?;
+			            let private_secret = Diffie_Hellman::generate_private_secret();
+			            let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
+			            let mut salt:Vec<u8> = Vec::new();
+			            rng.fill_bytes(&mut salt);
+			            stream.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: id, public_secret: public_secret.to_vec(), salt:salt.clone() }))).await?;
 			            let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
 			            if let Messages::OkCircuit(ok) = message
 			            {
@@ -177,10 +181,14 @@ impl Client {
 					            println!("can't create circuit");
 				            } else {
 					            println!(" circuit made ok");
+					            let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok.public_secret.clone()));
+					            let info = "node ip ".to_owned() + node.address.as_str() + " forward";
+					            let AES_key_for = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref() , KEY_BYTES);
 					            self.conversations.insert(id, stream);
 					            self.circuit_table.insert(id, {
-						            let mut circ: Vec<Node> = Vec::new();
-						            circ.push(node);
+						            let mut circ:Vec<(Node,BigUint)> = Vec::new();
+						            println!("AES: {AES_key_for:?} of ip: {0}", node.address);
+						            circ.push((node, BigUint::from_bytes_be(&AES_key_for.clone())));
 						            circ
 					            });
 				            }
@@ -208,16 +216,20 @@ impl Client {
 					            println!("Invalid choice");
 				            } else if self.nodes[(choice - 1) as usize].node_type.contains('G') {
 					            println!("can't extend into a Guard");
-				            } else if self.circuit_table[&circuit_id].contains(&self.nodes[(choice - 1) as usize]) {
+				            } else if self.circuit_table[&circuit_id].iter().any(|(node,key)| &self.nodes[(choice - 1) as usize] == node) {
 					            println!("can't use same node in a circuit")
 				            } else {
 					            node = self.nodes[(choice - 1) as usize].clone();
 					            break;
 				            }
 			            }
-				           
+			            let private_secret = Diffie_Hellman::generate_private_secret();
+			            let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
+			            let mut salt:Vec<u8> = Vec::new();
+			            rng().fill_bytes(&mut salt);
+			            
 			            let stream = self.conversations.get_mut(&circuit_id).unwrap();
-			            stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone())))).await?;
+			            stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone(), public_secret.clone(), salt.clone())))).await?;
 			            let message = Client::read_from_stream(stream).await.try_into().unwrap();
 			            if let Messages::OkExtendCircuit(ok) = message
 			            {
@@ -225,7 +237,11 @@ impl Client {
 						            println!("can't extend circuit");
 					            } else {
 						            println!(" circuit extended");
-						            self.circuit_table.get_mut(&circuit_id).unwrap().push(node);
+						            let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok.public_secret.clone()));
+						            let info = "node ip ".to_owned() + node.address.as_str() + " forward";
+						            let AES_key_for = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref() , KEY_BYTES);
+						            println!("AES: {AES_key_for:?} ip {0}", node.address);
+						            self.circuit_table.get_mut(&circuit_id).unwrap().push((node, BigUint::from_bytes_be(&AES_key_for.clone())));
 					            }
 			            } else {
 					            println!("communication error with node");
@@ -326,7 +342,7 @@ impl Client {
 		let mut keys: Vec<_> = self.conversations.keys().collect();
 		keys.sort();
 		for key in keys {
-			println!("{}: circuit {} starts with ip {}", i,key, self.circuit_table[key].first().unwrap().address);
+			println!("{}: circuit {} starts with ip {}", i,key, self.circuit_table[key].first().unwrap().0.address);
 			i += 1;
 		}
 	}

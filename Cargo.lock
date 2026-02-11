@@ -21,6 +21,7 @@ name = "Node"
 version = "0.1.0"
 dependencies = [
  "helpers",
+ "num-bigint",
  "rand 0.10.0",
  "tokio",
 ]

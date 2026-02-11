@@ -1,11 +1,11 @@
-use helpers::messageSIR_DESIR::Messages::OkDeleteCircuit;
-use helpers::messageSIR_DESIR::*;
+use helpers::{messageSIR_DESIR::Messages::OkDeleteCircuit, messageSIR_DESIR::*, Diffie_Hellman, RSA, AES};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use std::collections::HashMap;
 use std::io;
 use std::io::Error;
 use std::sync::Arc;
+use std::thread::sleep;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
@@ -13,6 +13,8 @@ use tokio::net::TcpStream;
 use tokio::spawn;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
+use num_bigint::BigUint;
+use helpers::AES::KEY_BYTES;
 
 const ADDRESS: &str = "0.0.0.0:38666";
 const SERVER: &str = "server:38550";
@@ -42,6 +44,7 @@ pub struct Node{
 	node_type: String,
 	address: String,
 	circuits: Mutex<HashMap<(usize,usize),Option<(usize,usize)>>>, //from: circuit id, connection id, to: circuit id, connection id
+	key_table: Mutex<HashMap<(usize,usize),BigUint>>,
 	connections: Mutex<HashMap<usize, Connection>>, //connection id, connection
 	addresses: Mutex<HashMap<String,usize>>,
 }
@@ -51,13 +54,14 @@ impl Node {
 		Self{node_type: node_type.to_string(),
 			address: address.to_string(),
 			circuits: HashMap::new().into(),
+			key_table: Mutex::new(HashMap::new()),
 			connections: HashMap::new().into(),
 			addresses: HashMap::new().into(),}
 	}
 	//runs the node
 	pub async fn run(self: Arc<Self>)
 	{
-		if Arc::clone(&self).add_to_node_repository().await { return; }
+		while(!Arc::clone(&self).add_to_node_repository().await) { tokio::time::sleep(Duration::from_secs(1)).await; }
 		
 		let listener = net::TcpListener::bind(ADDRESS.to_string()).await.unwrap();
 		loop {
@@ -210,7 +214,7 @@ impl Node {
 		if !circuit_exists {
 			println!("circuit not found");
 			let mut locked_stream = stream_arc.lock().await;
-			locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(0)))).await.expect("couldnt write");
+			locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(0,Vec::new(),Vec::new())))).await.expect("couldnt write");
 			return;
 		}
 		let can_extend = {
@@ -241,7 +245,7 @@ impl Node {
 				stream
 			};
 			
-			stream2.lock().await.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id }))).await.expect("couldnt write");
+			stream2.lock().await.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id, public_secret: extend.public_secret, salt: extend.salt }))).await.expect("couldnt write");
 			let message = Self::read_message(&stream2).await.unwrap_or_else(|| Messages::NotAMessage);
 			println!("{:?}", message);
 			
@@ -254,7 +258,7 @@ impl Node {
 					*circuits.get_mut(&(circuit_id, *connection_id)).unwrap() = Some((new_circuit_id, address_id));
 					circuits.insert((new_circuit_id, address_id), Some((circuit_id, *connection_id)));
 					let mut locked_stream = stream_arc.lock().await;
-					locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(1)))).await.expect("couldnt write");
+					locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(1, ok.public_secret, ok.certificate)))).await.expect("couldnt write");
 					println!(" circuit extended ok");
 				}
 			} else {
@@ -285,7 +289,7 @@ impl Node {
 				{
 					let mut locked_next = next_stream.lock().await;
 					locked_next.write_all(&serialize_message(&Messages::ExtendCircuit(
-						ExtendCircuitMessage::new(address.clone(), forward_circuit_id)
+						ExtendCircuitMessage::new(address.clone(), forward_circuit_id,extend.public_secret,extend.salt)
 					))).await.expect("couldnt write");
 				}
 				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
@@ -352,9 +356,18 @@ impl Node {
 		{
 			self.connections.lock().await.insert(connection_id, Connection::new(stream_arc.clone()));
 		}
+		
+		let private_secret = Diffie_Hellman::generate_private_secret();
+		let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
+		let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&circ.public_secret.clone()));
+		let mut info = "node ip ".to_owned() + self.address.as_str() + " forward";
+		let AES_key_for = AES::HKDF(&shared_secret, &circ.salt, info.into_bytes().as_ref() , KEY_BYTES);
+		println!("AES: {AES_key_for:?} of ip: {0}", self.address);
+		self.key_table.lock().await.insert((circuit_id,connection_id), BigUint::from_bytes_be(&AES_key_for.clone()));
+		
 		self.circuits.lock().await.insert((circuit_id, connection_id), None);
 		let mut locked_stream = stream_arc.lock().await;
-		locked_stream.write_all(&*serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1)))).await?;
+		locked_stream.write_all(&*serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1,public_secret,Vec::new())))).await?; //RSA later
 		println!("created circuit");
 		Ok(())
 	}
