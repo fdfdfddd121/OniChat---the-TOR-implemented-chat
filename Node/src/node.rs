@@ -1,11 +1,14 @@
-use helpers::{messageSIR_DESIR::Messages::OkDeleteCircuit, messageSIR_DESIR::*, Diffie_Hellman, RSA, AES};
+use helpers::messageSIR_DESIR::Messages::OkRemoveService;
+use helpers::AES::KEY_BYTES;
+use helpers::RSA::KeyPair;
+use helpers::{messageSIR_DESIR::Messages::OkDeleteCircuit, messageSIR_DESIR::*, Diffie_Hellman, AES, RSA};
+use num_bigint::BigUint;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use std::collections::HashMap;
 use std::io;
 use std::io::Error;
 use std::sync::Arc;
-use std::thread::sleep;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
@@ -13,8 +16,6 @@ use tokio::net::TcpStream;
 use tokio::spawn;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
-use num_bigint::BigUint;
-use helpers::AES::KEY_BYTES;
 
 const ADDRESS: &str = "0.0.0.0:38666";
 const SERVER: &str = "server:38550";
@@ -43,10 +44,12 @@ impl Connection{
 pub struct Node{
 	node_type: String,
 	address: String,
+	RSAKey: KeyPair,
 	circuits: Mutex<HashMap<(usize,usize),Option<(usize,usize)>>>, //from: circuit id, connection id, to: circuit id, connection id
 	key_table: Mutex<HashMap<(usize,usize),BigUint>>,
 	connections: Mutex<HashMap<usize, Connection>>, //connection id, connection
 	addresses: Mutex<HashMap<String,usize>>,
+	service_table: Mutex<HashMap<usize,(usize,usize)>>, //reference table from circuit id to circuit, connection
 }
 
 impl Node {
@@ -56,7 +59,10 @@ impl Node {
 			circuits: HashMap::new().into(),
 			key_table: Mutex::new(HashMap::new()),
 			connections: HashMap::new().into(),
-			addresses: HashMap::new().into(),}
+			addresses: HashMap::new().into(),
+			service_table: Mutex::new(HashMap::new()),
+			RSAKey: RSA::generate_keypair()
+		}
 	}
 	//runs the node
 	pub async fn run(self: Arc<Self>)
@@ -120,7 +126,6 @@ impl Node {
 				Messages::CreateCircuit(circ) => {
 					println!("create circuit asked");
 					self.create_circuit(connection_id, &stream_arc, circ).await?;
-					continue
 				}
 				Messages::ExtendCircuit(extend) => {
 					println!("extend circuit asked");
@@ -129,6 +134,26 @@ impl Node {
 				Messages::DeleteCircuit(delete) => {
 					println!("delete circuit asked");
 					self.delete_circuit(&connection_id, &connection_ip, &stream_arc, delete).await;
+				}
+				Messages::AddHiddenService(add) => {
+					println!("add hidden service");
+					self.add_service(connection_id, &stream_arc, add).await?;
+				}
+				Messages::RemoveHiddenService(remove) => {
+					println!("remove hidden service");
+					self.delete_service(&stream_arc, connection_id, remove).await?;
+				}
+				Messages::ServiceReport(report) => {
+					println!("service report asked");
+					self.service_report(&stream_arc, connection_id, report).await?;
+				}
+				Messages::MakeRendezvous(make) => {
+					println!("make rendezvous asked");
+					self.make_rendezvous(&stream_arc, connection_id, make).await?;
+				}
+				Messages::LinkRendezvous(link) => {
+					println!("link rendezvous asked");
+					self.link_rendezvous(&stream_arc, connection_id, link).await?;
 				}
 				_ => {
 					let respond = Messages::NotAMessage;
@@ -144,6 +169,322 @@ impl Node {
 		Ok(())
 	}
 	
+	async fn link_rendezvous(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, link: LinkRendezvousMessage) -> Result<(), Error> {
+		let circuit_id = link.circ_id;
+		let end_node = {
+			let circuits = self.circuits.lock().await;
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding LinkRendezvous to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let next_stream = {
+					let connections = self.connections.lock().await;
+					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+				};
+				let orig_stream = Arc::clone(&stream_arc);
+				
+				{
+					let mut locked_next = next_stream.lock().await;
+					locked_next.write_all(&serialize_message(&Messages::LinkRendezvous(LinkRendezvousMessage::new(forward_circuit_id, link.link_circ_id))
+					)).await.expect("couldnt write");
+				}
+				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				println!("from next {:?}", response_msg);
+				
+				{
+					// respond to original client
+					let mut locked_orig = orig_stream.lock().await;
+					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+				}
+			}
+		} else {
+			if (!self.node_type.contains('R'))
+			{
+				let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
+				let mut locked_stream = stream_arc.lock().await;
+				let response = serialize_message(&response);
+				locked_stream.write_all(&response).await?;
+			} else {
+				if circuit_id != link.link_circ_id && self.service_table.lock().await.contains_key(&link.circ_id.clone()){
+					let circuits_exist = {
+						let circuits = self.circuits.lock().await;
+						circuits.contains_key(&(circuit_id, connection_id)) && circuits.contains_key(&self.service_table.lock().await.get(&link.link_circ_id).unwrap())
+					};
+					if !circuits_exist {
+						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0));
+						let mut locked_stream = stream_arc.lock().await;
+						let response = serialize_message(&response);
+						locked_stream.write_all(&response).await?;
+					}
+					else {
+						{
+							let mut circuits = self.circuits.lock().await;
+							*circuits.get_mut(&(circuit_id, connection_id)).unwrap() = Some(self.service_table.lock().await.get(&link.link_circ_id).unwrap().clone());
+							*circuits.get_mut(&self.service_table.lock().await.get(&link.link_circ_id).unwrap()).unwrap() = Some((circuit_id, connection_id));
+						}
+						
+						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
+						let mut locked_stream = stream_arc.lock().await;
+						let response = serialize_message(&response);
+						locked_stream.write_all(&response).await?;
+					}
+				}
+				else {
+					let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
+					let mut locked_stream = stream_arc.lock().await;
+					let response = serialize_message(&response);
+					locked_stream.write_all(&response).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+	
+	async fn make_rendezvous(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, make: MakeRendezvousMessage) -> Result<(), Error> {
+		let circuit_id = make.circ_id;
+		let end_node = {
+			let circuits = self.circuits.lock().await;
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding MakeRendezvous to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let next_stream = {
+					let connections = self.connections.lock().await;
+					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+				};
+				let orig_stream = Arc::clone(&stream_arc);
+				
+				{
+					let mut locked_next = next_stream.lock().await;
+					locked_next.write_all(&serialize_message(&Messages::MakeRendezvous(MakeRendezvousMessage::new(forward_circuit_id))
+					)).await.expect("couldnt write");
+				}
+				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				println!("from next {:?}", response_msg);
+				
+				{
+					// respond to original client
+					let mut locked_orig = orig_stream.lock().await;
+					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+				}
+			}
+		} else {
+			if (!self.node_type.contains('R'))
+			{
+				let response = Messages::OkRendezvous(OkRendezvousMessage::new(0, 0));
+				let mut locked_stream = stream_arc.lock().await;
+				let response = serialize_message(&response);
+				locked_stream.write_all(&response).await?;
+			} else {
+				self.service_table.lock().await.insert(circuit_id,(connection_id, connection_id));
+				let response = Messages::OkRendezvous(OkRendezvousMessage::new(1, circuit_id));
+				let mut locked_stream = stream_arc.lock().await;
+				let response = serialize_message(&response);
+				locked_stream.write_all(&response).await?;
+			}
+		}
+		Ok(())
+	}
+	
+	async fn service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: ServiceReportMessage) -> Result<(), Error> {
+		let circuit_id = report.circ_id;
+		let end_node = {
+			let circuits = self.circuits.lock().await;
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding ExtendCircuit to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let next_stream = {
+					let connections = self.connections.lock().await;
+					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+				};
+				let orig_stream = Arc::clone(&stream_arc);
+				
+				{
+					let mut locked_next = next_stream.lock().await;
+					locked_next.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(forward_circuit_id, report.address, report.message,report.username))
+					)).await.expect("couldnt write");
+				}
+				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				println!("from next {:?}", response_msg);
+				
+				{
+					// respond to original client
+					let mut locked_orig = orig_stream.lock().await;
+					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+				}
+			}
+		}
+		else
+		{
+			if (self.node_type.contains('S'))
+			{
+				if (self.service_table.lock().await.contains_key(&report.circ_id)) {
+					
+					let (target_circ, target_conn) = {
+						let table = self.service_table.lock().await;
+						*table.get(&report.circ_id).unwrap()
+					};
+					
+					let send = {
+						let connections = self.connections.lock().await;
+						Arc::clone(&connections.get(&target_conn).unwrap().stream)
+					};
+					send.lock().await.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(target_circ, report.address, report.message, report.username))).as_slice()).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+	
+	async fn delete_service(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, remove: RemoveHiddenServiceMessage) -> Result<(), Error> {
+		let circuit_id = remove.circ_id;
+		let end_node = {
+			let circuits = self.circuits.lock().await;
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding RemoveService to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let next_stream = {
+					let connections = self.connections.lock().await;
+					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+				};
+				let orig_stream = Arc::clone(&stream_arc);
+				
+				{
+					let mut locked_next = next_stream.lock().await;
+					locked_next.write_all(&serialize_message(&Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(forward_circuit_id, remove.username))
+					)).await.expect("couldnt write");
+				}
+				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				println!("from next {:?}", response_msg);
+				
+				{
+					// respond to original client
+					let mut locked_orig = orig_stream.lock().await;
+					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+				}
+			}
+		}
+		else {
+			if (!self.node_type.contains('S'))
+			{
+				let response = OkRemoveService(OkRemoveServiceMessage::new(2));
+				let mut locked_stream = stream_arc.lock().await;
+				let response = serialize_message(&response);
+				locked_stream.write_all(&response).await?;
+			} else {
+				if self.service_table.lock().await.contains_key(&remove.circ_id.clone()) {
+					self.service_table.lock().await.remove(&remove.circ_id.clone());
+					let response = OkRemoveService(OkRemoveServiceMessage::new(1));
+					let mut locked_stream = stream_arc.lock().await;
+					let response = serialize_message(&response);
+					locked_stream.write_all(&response).await?;
+					
+					let mut server = TcpStream::connect(SERVER).await.unwrap(); //add node to server and if return fail end
+					let message = Messages::RemoveHiddenService(remove);
+					server.write_all(serialize_message(&message).as_slice()).await?;
+				} else {
+					let response = OkRemoveService(OkRemoveServiceMessage::new(0));
+					let mut locked_stream = stream_arc.lock().await;
+					let response = serialize_message(&response);
+					locked_stream.write_all(&response).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+	
+	async fn add_service(self: &Arc<Self>, connection_id: usize, stream_arc: &Arc<Mutex<TcpStream>>, add: AddHiddenServiceMessage) -> Result<(), Error> {
+		let circuit_id = add.circ_id;
+		let end_node = {
+			let circuits = self.circuits.lock().await;
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding AddService to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let next_stream = {
+					let connections = self.connections.lock().await;
+					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+				};
+				let orig_stream = Arc::clone(&stream_arc);
+				
+				{
+					let mut locked_next = next_stream.lock().await;
+					locked_next.write_all(&serialize_message(&Messages::AddHiddenService(AddHiddenServiceMessage::new(forward_circuit_id, add.address, add.username))
+					)).await.expect("couldnt write");
+				}
+				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				println!("from next {:?}", response_msg);
+				
+				{
+					// respond to original client
+					let mut locked_orig = orig_stream.lock().await;
+					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+				}
+			}
+		} else {
+				if (!self.node_type.contains('S'))
+				{
+					let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
+					let mut locked_stream = stream_arc.lock().await;
+					let response = serialize_message(&response);
+					locked_stream.write_all(&response).await?;
+				} else {
+					self.service_table.lock().await.insert(add.circ_id, (add.circ_id, connection_id));
+					let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(1));
+					let mut locked_stream = stream_arc.lock().await;
+					let response = serialize_message(&response);
+					locked_stream.write_all(&response).await?;
+					
+					let mut server = TcpStream::connect(SERVER).await.unwrap(); //add node to server and if return fail end
+					let message = Messages::AddHiddenService(add);
+					server.write_all(serialize_message(&message).as_slice()).await?;
+				}
+			}
+			Ok(())
+	}
+	
 	//deletes the circuit asked
 	async fn delete_circuit(self: &Arc<Self>, connection_id: &usize, connection_ip: &String, stream_arc: &Arc<Mutex<TcpStream>>, delete: DeleteCircuitMessage) {
 		let circuit_id = delete.circ_id;
@@ -155,7 +496,10 @@ impl Node {
 			let mut stream_locked = stream_arc.lock().await;
 			stream_locked.write_all(&serialize_message(&OkDeleteCircuit(OkDeleteCircuitMessage::new(1)))).await.expect("failed to write");
 			self.circuits.lock().await.remove(&(circuit_id, *connection_id));
-			self.delete_connection(&connection_id, &connection_ip).await;
+			if self.service_table.lock().await.contains_key(&circuit_id.clone()) {
+				self.service_table.lock().await.remove(&circuit_id.clone());
+			}
+				self.delete_connection(&connection_id, &connection_ip).await;
 			return;
 		} else {
 			println!("propagating delete circuit asked");

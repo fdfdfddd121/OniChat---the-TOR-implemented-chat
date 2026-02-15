@@ -6,5 +6,5 @@ edition = "2024"
 [dependencies]
 helpers = {path = "../helpers"}
 tokio = { version = "1", features = ["full"] }
-rand = "0.9.2"
+rand = {version = "0.10.0-rc.8", features = ["std_rng"] }
 num-bigint = "0.4.6"

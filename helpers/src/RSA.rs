@@ -170,7 +170,7 @@ fn is_probable_prime(n: &BigUint, k: u32) -> bool
     true
 }
 
-pub fn generate_random_prime(bits: usize) -> BigUint
+ fn generate_random_prime(bits: usize) -> BigUint
 {
     loop
     {

@@ -1,21 +1,18 @@
-use crate::session::Session;
 use crate::database::Database;
+use crate::session::Session;
 use helpers::messageSIR_DESIR::Messages::CheckNode;
 use helpers::messageSIR_DESIR::*;
-use rand::{Rng, RngExt};
+use rand::Rng;
 use sha2::Digest;
+use std::collections::HashMap;
 use std::io;
-use std::net::Shutdown;
 use std::sync::Arc;
-use std::thread::sleep;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
 use tokio::net::TcpStream;
 use tokio::spawn;
-use tokio::sync::{Mutex, Notify};
-use std::collections::HashMap;
-use rand::distr::Alphanumeric;
+use tokio::sync::Mutex;
 
 const ADDRESS: &str = "0.0.0.0:38550";
 
@@ -145,7 +142,6 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					println!("user already exists: {:?}", check);
 					if !check {
-						// FIX: Generate salt and hash in spawn_blocking to avoid Rc<UnsafeCell> Send issue
 						let password_clone = password.clone();
 						let (hashed_hex, salt_hex) = tokio::task::spawn_blocking(move || {
 							let mut rng = rand::rng();
@@ -257,6 +253,76 @@ impl Server {
 
 				let response = Messages::NodesList(NodesListMessage::new(addresses));
 
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::AddHiddenService(add_hidden_service) = message {
+				let database = self.database.clone();
+				let address = add_hidden_service.address.clone();
+				let username = add_hidden_service.username.clone();
+				let circ_id = add_hidden_service.circ_id.clone();
+				let check = tokio::task::spawn_blocking(move || {
+					database.add_service(&address, circ_id, &username)
+				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				let status = if check {1} else {0};
+				let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(status));
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::GetHiddenServices (get_hidden_services) = message{
+				let token = get_hidden_services.token;
+				
+				let mut sessions = self.sessions.lock().await;
+				
+				
+				let session = match sessions.get_mut(&token)
+				{
+					
+					Some(session) => {
+						if session.is_expired()
+						{
+							let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+						session
+					}
+					None => {
+						let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
+						conn.write_all(&serialize_message(&msg)).await?;
+						return Ok(());
+					}
+				};
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("last activity: {} seconds ago", elapsed);
+				
+				session.refresh();
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("ref time {:?}",elapsed);
+				
+				drop(sessions);
+				
+				let database = self.database.clone();
+				let services = tokio::task::spawn_blocking(move || { database.get_services() })
+					.await
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				
+				let service: Vec<HService> = services.into_iter().map(|(serv, _)| serv).collect();
+				
+				let response = Messages::HiddenServicesList(HiddenServicesListMessage::new(service));
+				
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::RemoveHiddenService(remove_hidden_service) = message {
+				let database = self.database.clone();
+				let circ_id = remove_hidden_service.circ_id.clone();
+				let username = remove_hidden_service.username.clone();
+				let check = tokio::task::spawn_blocking(move || {
+					database.remove_service(circ_id, &username)
+				}).await
+				  .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("RemoveError: {e}")))?
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				let status = if check {1} else {0};
+				let response = Messages::OkRemoveService(OkRemoveServiceMessage::new(status));
 				conn.write_all(&serialize_message(&response)).await?;
 			}
 			else

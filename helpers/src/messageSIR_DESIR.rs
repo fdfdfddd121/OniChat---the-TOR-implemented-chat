@@ -1,4 +1,3 @@
-use num_traits::ToBytes;
 
 pub mod message_codes
 {
@@ -20,6 +19,20 @@ pub mod message_codes
 	pub const OK_EXTEND_CIRCUIT: u8 = 15;
 	pub const DELETE_CIRCUIT: u8 = 16;
 	pub const OK_DELETE_CIRCUIT: u8 = 17;
+	pub const ADD_HIDDEN_SERVICE: u8 = 18;
+	pub const OK_HIDDEN_SERVICE: u8 = 19;
+	pub const GET_HIDDEN_SERVICES: u8 = 20;
+	pub const HIDDEN_SERVICES_LIST: u8 = 21;
+	pub const REMOVE_HIDDEN_SERVICE: u8 = 22;
+	pub const OK_REMOVE_HIDDEN_SERVICE: u8 = 23;
+	pub const SERVICE_REPORT: u8 = 24;
+	pub const OK_SERVICE_REPORT: u8 = 25;
+	pub const MAKE_RENDEZVOUS: u8 = 26;
+	pub const OK_RENDEZVOUS: u8 = 27;
+	pub const LINK_RENDEZVOUS: u8 = 28;
+	pub const OK_LINK_RENDEZVOUS: u8 = 29;
+	pub const E2EE : u8 = 30;
+	pub const OK_E2EE: u8 = 31;
 }
 
 #[derive(Debug)]
@@ -42,21 +55,48 @@ pub enum Messages
 	ExtendCircuit(ExtendCircuitMessage),
 	OkExtendCircuit(OkExtendCircuitMessage),
 	DeleteCircuit(DeleteCircuitMessage),
-	OkDeleteCircuit(OkDeleteCircuitMessage)
+	OkDeleteCircuit(OkDeleteCircuitMessage),
+	AddHiddenService(AddHiddenServiceMessage),
+	OkHiddenService(OkHiddenServiceMessage),
+	GetHiddenServices(GetHiddenServicesMessage),
+	HiddenServicesList(HiddenServicesListMessage),
+	RemoveHiddenService(RemoveHiddenServiceMessage),
+	OkRemoveService(OkRemoveServiceMessage),
+	ServiceReport(ServiceReportMessage),
+	OkServiceReport(OkServiceReportMessage),
+	MakeRendezvous(MakeRendezvousMessage),
+	OkRendezvous(OkRendezvousMessage),
+	LinkRendezvous(LinkRendezvousMessage),
+	OkLinkRendezvous(OkLinkRendezvousMessage),
+	E2EE(E2EEMessage),
+	OkE2EE(OkE2EEMessage),
 }
 #[derive(Clone, Debug)]
 pub struct Node{
 	pub address: String,
 	pub node_type: String,
+	pub rsakey: String,
 }
 impl Node {
-	pub fn new(address: String, node_type: String) -> Node {
-		Node{address, node_type}
+	pub fn new(address: String, node_type: String, rsakey: String) -> Node {
+		Node{address, node_type, rsakey}
 	}
 }
 impl PartialEq for Node{
 	fn eq(&self, other: &Self) -> bool {
 		(self.address == other.address) && (self.node_type == other.node_type)
+	}
+}
+
+#[derive(Clone, Debug)]
+pub struct HService{
+	pub address: String,
+	pub username: String,
+	pub circuit_id: usize,
+}
+impl HService {
+	pub fn new(address: String, username: String, circuit_id: usize) -> HService {
+		HService{address, username, circuit_id}
 	}
 }
 
@@ -253,6 +293,158 @@ impl OkDeleteCircuitMessage {
 	}
 }
 
+#[derive(Debug)]
+pub struct AddHiddenServiceMessage {
+	pub circ_id: usize,
+	pub address: String,
+	pub username: String,
+}
+
+impl AddHiddenServiceMessage {
+	pub fn new(circ_id: usize, address: String, username: String) -> AddHiddenServiceMessage {
+		AddHiddenServiceMessage {circ_id, address, username}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkHiddenServiceMessage{
+	pub status: u8,
+}
+impl OkHiddenServiceMessage {
+	pub fn new(status: u8) -> OkHiddenServiceMessage {
+		OkHiddenServiceMessage{status}
+	}
+}
+
+#[derive(Debug)]
+pub struct GetHiddenServicesMessage {
+	pub token: String,
+}
+impl GetHiddenServicesMessage {
+	pub fn new(token: String) -> GetHiddenServicesMessage {
+		GetHiddenServicesMessage{token}
+	}
+}
+
+#[derive(Debug)]
+pub struct HiddenServicesListMessage{
+	pub services: Vec<HService>,
+}
+impl HiddenServicesListMessage {
+	pub fn new(services: Vec<HService>) -> HiddenServicesListMessage {
+		HiddenServicesListMessage{services}
+	}
+}
+
+#[derive(Debug)]
+pub struct RemoveHiddenServiceMessage {
+	pub circ_id: usize,
+	pub username: String,
+}
+impl RemoveHiddenServiceMessage {
+	pub fn new(circ_id: usize, username: String) -> RemoveHiddenServiceMessage {
+		RemoveHiddenServiceMessage{circ_id, username}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkRemoveServiceMessage {
+	pub status: u8,
+}
+impl OkRemoveServiceMessage {
+	pub fn new(status: u8) -> OkRemoveServiceMessage {
+		OkRemoveServiceMessage{status}
+	}
+}
+
+#[derive(Debug)]
+pub struct ServiceReportMessage{
+	pub circ_id: usize,
+	pub address: String,
+	pub message: Vec<u8>,
+	pub username: String,
+}
+impl ServiceReportMessage {
+	pub fn new(circ_id: usize, address: String, message: Vec<u8>, username: String) -> ServiceReportMessage {
+		ServiceReportMessage{circ_id, address, message, username, }
+	}
+}
+
+#[derive(Debug)]
+pub struct OkServiceReportMessage{
+	pub status: u8,
+	pub circ_id: usize,
+	pub message: Vec<u8>,
+}
+impl OkServiceReportMessage {
+	pub fn new(status: u8, circ_id: usize, message: Vec<u8>) -> OkServiceReportMessage {
+		OkServiceReportMessage{status, circ_id, message}
+	}
+}
+
+#[derive(Debug)]
+pub struct MakeRendezvousMessage {
+	pub circ_id: usize,
+}
+impl MakeRendezvousMessage {
+	pub fn new(circ_id: usize) -> MakeRendezvousMessage {
+		MakeRendezvousMessage{circ_id}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkRendezvousMessage{
+	pub status: u8,
+	pub circ_id: usize,
+}
+impl OkRendezvousMessage {
+	pub fn new(status: u8, circ_id: usize) -> OkRendezvousMessage {
+		OkRendezvousMessage{status, circ_id}
+	}
+}
+
+#[derive(Debug)]
+pub struct LinkRendezvousMessage{
+	pub circ_id: usize,
+	pub link_circ_id: usize,
+}
+impl LinkRendezvousMessage {
+	pub fn new(circ_id: usize, link_circ_id: usize) -> LinkRendezvousMessage {
+		LinkRendezvousMessage{circ_id, link_circ_id}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkLinkRendezvousMessage{
+	pub status: u8,
+}
+impl OkLinkRendezvousMessage {
+	pub fn new(status: u8) -> OkLinkRendezvousMessage {
+		OkLinkRendezvousMessage{status}
+	}
+}
+
+#[derive(Debug)]
+pub struct E2EEMessage {
+	pub public_secret:Vec<u8>,
+	pub salt:Vec<u8>,
+}
+impl E2EEMessage {
+	pub fn new(public_secret:Vec<u8>, salt:Vec<u8>) -> E2EEMessage {
+		E2EEMessage{public_secret, salt}
+	}
+}
+
+#[derive(Debug)]
+pub struct OkE2EEMessage {
+	pub public_secret:Vec<u8>,
+}
+impl OkE2EEMessage {
+	pub fn new(public_secret:Vec<u8>) -> OkE2EEMessage {
+		OkE2EEMessage{public_secret}
+	}
+}
+
 //turns a byte vector into a message of any type
 pub fn deserialize_message(message: Vec<u8>) -> Messages
 {
@@ -324,7 +516,7 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				String::new()
 			});
 			Messages::SignupDeny(SignupDenyMassage::new(error_msg))
-		}
+		},
 		message_codes::ADD_NODE => {
 			const HEADER_SIZE: usize = 1;
 			
@@ -352,18 +544,18 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			const HEADER_SIZE : usize = 1;
 			let ping = message[HEADER_SIZE];
 			Messages::CheckNode(CheckNodeMessage::new(ping))
-		}
+		},
 		message_codes::NODE_ALIVE => {
 			const HEADER_SIZE : usize = 1;
 			let pong = message[HEADER_SIZE];
 			Messages::NodeAlive(NodeAliveMessage::new(pong))
-		}
+		},
 		message_codes::GET_NODES => {
 			const HEADER_SIZE: usize = 1;
 			let token = String::from_utf8(message[HEADER_SIZE..].to_vec())
 				.unwrap_or_default();
 			Messages::GetNodes(GetNodesMessage::new(token))
-		}
+		},
 		message_codes::NODES_LIST => {
 			let vec_length = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
 			let mut i = USIZE_SIZE + 1; // start after the vec length
@@ -375,50 +567,140 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				let remaining = &message[i..];
 				
 				// pop the two fields (address, type)
-				let fields = pop_with_usize_len(remaining, 2);
+				let fields = pop_with_usize_len(remaining, 3);
 				
 				let address = String::from_utf8(fields[0].clone()).unwrap_or_default();
 				let node_type = String::from_utf8(fields[1].clone()).unwrap_or_default();
 				
-				nodes.push(Node::new(address, node_type));
+				nodes.push(Node::new(address, node_type, String::try_from(fields[2].clone()).unwrap()));
 				
 				// advance for each field we have
 				i += fields.iter().map(|f| f.len() + USIZE_SIZE).sum::<usize>();
 			}
 			
 			Messages::NodesList(NodesListMessage::new(nodes))
-		}
-
+		},
 		message_codes::CREATE_CIRCUIT => {
 			let fields = pop_with_usize_len(&message[1..], 3);
 			let id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
 			let public_secret = fields[1].clone();
 			Messages::CreateCircuit(CreateCircuitMessage::new(id, public_secret, fields[2].clone()))
-		}
+		},
 		message_codes::OK_CIRCUIT => {
 			let status = message[1];
 			let fields = pop_with_usize_len(&message[2..], 2);
 			Messages::OkCircuit(OkCircuitMessage::new(status, fields[0].clone(),fields[1].clone()))
-		}
+		},
 		message_codes::EXTEND_CIRCUIT => {
 			let fields = pop_with_usize_len(&message[1..], 4);
 			let circ_id_from = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
-			let address = String::from_utf8(fields[1].clone()).unwrap_or_else(|e|{String::new()});
+			let address = String::from_utf8(fields[1].clone()).unwrap_or_else(|_e|{String::new()});
 			Messages::ExtendCircuit(ExtendCircuitMessage::new(address,circ_id_from,fields[2].clone(),fields[3].clone()))
-		}
+		},
 		message_codes::OK_EXTEND_CIRCUIT => {
 			let status = message[1];
 			let fields = pop_with_usize_len(&message[2..], 2);
 			Messages::OkExtendCircuit(OkExtendCircuitMessage::new(status, fields[0].clone(),fields[1].clone()))
-		}
+		},
 		message_codes::DELETE_CIRCUIT => {
 			let circ_id_from = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
 			Messages::DeleteCircuit(DeleteCircuitMessage::new(circ_id_from))
-		}
+		},
 		message_codes::OK_DELETE_CIRCUIT => {
 			let status = message[1];
 			Messages::OkDeleteCircuit(OkDeleteCircuitMessage::new(status))
-		}
+		},
+		message_codes::ADD_HIDDEN_SERVICE => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 3);
+			let username = String::from_utf8(fields[0].clone()).unwrap_or_else(|_e|{String::new()});
+			let address = String::from_utf8(fields[1].clone()).unwrap_or_else(|_e|{String::new()});
+			let circ_id_from = usize::from_be_bytes(fields[2].clone().try_into().unwrap());
+			Messages::AddHiddenService(AddHiddenServiceMessage::new(circ_id_from,address,username))
+		},
+		message_codes::OK_HIDDEN_SERVICE => {
+			Messages::OkHiddenService(OkHiddenServiceMessage::new(message[1]))
+		},
+		message_codes::GET_HIDDEN_SERVICES => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			Messages::GetHiddenServices(GetHiddenServicesMessage::new(String::try_from(fields[0].clone()).unwrap()))
+		},
+		message_codes::HIDDEN_SERVICES_LIST => {
+			let vec_length = usize::from_be_bytes(message[1..=USIZE_SIZE].try_into().unwrap());
+			let mut i = USIZE_SIZE + 1;
+			let mut services = Vec::with_capacity(vec_length);
+			for _ in 0..vec_length {
+				let remaining = &message[i..];
+				let fields = pop_with_usize_len(remaining, 3);
+				let username = String::from_utf8(fields[0].clone()).unwrap_or_else(|_e|{String::new()});
+				let address = String::from_utf8(fields[1].clone()).unwrap_or_else(|_e|{String::new()});
+				let circ_id = usize::from_be_bytes(fields[2].clone().try_into().unwrap());
+				services.push(HService::new(address, username, circ_id));
+				i += fields.iter().map(|f| f.len() + USIZE_SIZE).sum::<usize>();
+			}
+			Messages::HiddenServicesList(HiddenServicesListMessage::new(services))
+		},
+		message_codes::REMOVE_HIDDEN_SERVICE => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			let username = String::from_utf8(fields[0].clone()).unwrap_or_else(|_e|{String::new()});
+			let circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
+			Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(circ_id, username))
+		},
+		message_codes::OK_REMOVE_HIDDEN_SERVICE => {
+			const HEADER_SIZE : usize = 1;
+			Messages::OkRemoveService(OkRemoveServiceMessage::new(message[HEADER_SIZE].clone()))
+		},
+		message_codes::SERVICE_REPORT => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 3);
+			let message = fields[0].clone();
+			let circ_id_from = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
+			let username = String::from_utf8(fields[2].clone()).unwrap_or_else(|_e|{String::new()});
+			let address = String::from_utf8(fields[3].clone()).unwrap_or_else(|_e|{String::new()});
+			Messages::ServiceReport(ServiceReportMessage::new(circ_id_from,address,message,username))
+		},
+		message_codes::OK_SERVICE_REPORT => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[2..], 2);
+			let circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
+			Messages::OkServiceReport(OkServiceReportMessage::new(message[HEADER_SIZE].clone(),circ_id,fields[0].clone()))
+		},
+		message_codes::MAKE_RENDEZVOUS => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			let circ_id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			Messages::MakeRendezvous(MakeRendezvousMessage::new(circ_id))
+		},
+		message_codes::OK_RENDEZVOUS => {
+			let status = message[1];
+			let fields = pop_with_usize_len(&message[2..], 1);
+			let circ_id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			Messages::OkRendezvous(OkRendezvousMessage::new(status,circ_id))
+		},
+		message_codes::LINK_RENDEZVOUS => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			let circ_id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			let link_circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
+			Messages::LinkRendezvous(LinkRendezvousMessage::new(circ_id,link_circ_id))
+		},
+		message_codes::OK_LINK_RENDEZVOUS => {
+			const HEADER_SIZE : usize = 1;
+			let status = message[HEADER_SIZE];
+			Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(status))
+		},
+		message_codes::E2EE => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			Messages::E2EE(E2EEMessage::new(fields[0].clone(),fields[1].clone()))
+		},
+		message_codes::OK_E2EE => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			Messages::OkE2EE(OkE2EEMessage::new(fields[0].clone()))
+		},
 		_ => {
 			Messages::NotAMessage
 		}
@@ -504,6 +786,48 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
+		},
+		Messages::AddHiddenService(_) => {
+			message_codes::ADD_HIDDEN_SERVICE
+		},
+		Messages::OkHiddenService(_) => {
+			message_codes::OK_HIDDEN_SERVICE
+		},
+		Messages::GetHiddenServices(_) => {
+			message_codes::GET_HIDDEN_SERVICES
+		},
+		Messages::HiddenServicesList(_) => {
+			message_codes::HIDDEN_SERVICES_LIST
+		},
+		Messages::RemoveHiddenService(_) => {
+			message_codes::REMOVE_HIDDEN_SERVICE
+		},
+		Messages::OkRemoveService(_) => {
+			message_codes::OK_REMOVE_HIDDEN_SERVICE
+		},
+		Messages::ServiceReport(_) => {
+			message_codes::SERVICE_REPORT
+		},
+		Messages::OkServiceReport(_) => {
+			message_codes::OK_SERVICE_REPORT
+		},
+		Messages::MakeRendezvous(_) => {
+			message_codes::MAKE_RENDEZVOUS
+		},
+		Messages::OkRendezvous(_) => {
+			message_codes::OK_RENDEZVOUS
+		},
+		Messages::LinkRendezvous(_) => {
+			message_codes::LINK_RENDEZVOUS
+		},
+		Messages::OkLinkRendezvous(_) => {
+			message_codes::OK_LINK_RENDEZVOUS
+		},
+		Messages::E2EE(_) => {
+			message_codes::E2EE
+		},
+		Messages::OkE2EE(_) => {
+			message_codes::OK_E2EE
 		}
 	};
 	serialized.push(header_code);
@@ -548,7 +872,7 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			let length = message_spec.nodes.len();
 			serialized.append(&mut length.to_be_bytes().to_vec());
 			for node in &message_spec.nodes {
-				push_with_custom_len(&mut serialized, &[node.address.as_ref(), node.node_type.as_ref()]);
+				push_with_custom_len(&mut serialized, &[node.address.as_ref(), node.node_type.as_ref(), node.rsakey.as_ref()]);
 			}
 		},
 		Messages::CreateCircuit(message_spec) => {
@@ -567,9 +891,57 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::DeleteCircuit(message_spec) => {
 			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
-		}
+		},
 		Messages::OkDeleteCircuit(message_spec) => {
 			serialized.push(message_spec.status);
+		},
+		Messages::AddHiddenService(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.username.as_ref(), message_spec.address.as_ref(),message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::OkHiddenService(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+		Messages::GetHiddenServices(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.token.as_ref()]);
+		},
+		Messages::HiddenServicesList(message_spec) => {
+			let length = message_spec.services.len();
+			serialized.append(&mut length.to_be_bytes().to_vec());
+			for service in &message_spec.services {
+				push_with_custom_len(&mut serialized, &[service.username.as_ref(), service.address.as_ref(),service.circuit_id.to_be_bytes().as_ref()]);
+			}
+		},
+		Messages::RemoveHiddenService(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.username.as_ref(), message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::OkRemoveService(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+		Messages::ServiceReport(message_spec) => {
+			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref(),message_spec.username.as_ref(),message_spec.address.as_ref(),message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::OkServiceReport(message_spec) => {
+			serialized.push(message_spec.status);
+			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::MakeRendezvous(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::OkRendezvous(message_spec) => {
+			serialized.push(message_spec.status);
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::LinkRendezvous(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(),message_spec.link_circ_id.to_be_bytes().as_ref()]);
+		},
+		Messages::OkLinkRendezvous(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+		Messages::E2EE(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.public_secret.as_ref(), message_spec.salt.as_ref()]);
+		},
+		Messages::OkE2EE(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.public_secret.as_ref()]);
 		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();

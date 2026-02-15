@@ -3,7 +3,7 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::params;
 use sha2::Digest;
-use helpers::messageSIR_DESIR::Node;
+use helpers::messageSIR_DESIR::{HService, Node};
 
 const DATABASE_FILE: &str = "/app/data/torDB.sqlite";
 
@@ -38,7 +38,12 @@ impl Database {
 		if err.is_err() {
 			println!("failed to create user table");
 		}
-		let query = "CREATE TABLE IF NOT EXISTS NODES (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT NOT NULL, TYPE TEXT NOT NULL);";
+		let query = "CREATE TABLE IF NOT EXISTS NODES (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT NOT NULL, TYPE TEXT NOT NULL, RSAKEY TEXT NOT NULL);";
+		let err = connection.execute(query, []);
+		if err.is_err() {
+			println!("failed to create user table");
+		}
+		let query = "CREATE TABLE IF NOT EXISTS HSERVICE (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT NOT NULL, CIRCUITID INTEGER NOT NULL, USERNAME TEXT NOT NULL);";
 		let err = connection.execute(query, []);
 		if err.is_err() {
 			println!("failed to create user table");
@@ -139,15 +144,47 @@ impl Database {
 	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(Node,u8)>> {
 		let mut nodes= vec![];
 		let connection = self.connection.get().unwrap();
-		let mut statement = connection.prepare("SELECT ADDRESS, TYPE, ID FROM NODES")?;
+		let mut statement = connection.prepare("SELECT ADDRESS, TYPE, ID, RSAKEY FROM NODES")?;
 		let mut rows = statement.query([])?;
 		while let Some(row) = rows.next()? {
 			let address: String = row.get(0)?;
 			let types: String = row.get(1)?;
 			let id: u8 = row.get(2)?;
-			nodes.push((Node::new(address,types), id));
+			let rsakey: String = row.get(3)?;
+			nodes.push((Node::new(address,types, rsakey), id));
 		}
 		Ok(nodes)
+	}
+	
+	pub fn add_service(&self, address: &str, circuit_id: usize, username: &str) -> rusqlite::Result<bool> {
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection
+			.prepare("INSERT INTO HSERVICE (ADDRESS, CIRCUITID, USERNAME) VALUES (?1, ?2, ?3)")?;
+		statement.execute(params![address, circuit_id as i64, username])?;
+		Ok(true)
+	}
+	
+	pub fn remove_service(&self, circ_id: usize, username:&str) -> rusqlite::Result<bool> {
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection
+			.prepare("DELETE FROM HSERVICE WHERE CIRCUITID = ?1 AND USERNAME = ?2")?;
+		statement.execute(params![circ_id as i64, username])?;
+		Ok(true)
+	}
+	
+	pub fn get_services(&self) -> rusqlite::Result<Vec<(HService,u8)>> {
+		let mut services= vec![];
+		let connection = self.connection.get().unwrap();
+		let mut statement = connection.prepare("SELECT ADDRESS, CIRCUITID, USERNAME, ID FROM HSERVICE")?;
+		let mut rows = statement.query([])?;
+		while let Some(row) = rows.next()? {
+			let address: String = row.get(0)?;
+			let circuit_id = row.get::<_,i64>(1)? as usize;
+			let username:String = row.get(2)?;
+			let id: u8 = row.get(3)?;
+			services.push((HService::new(address,username,circuit_id), id));
+		}
+		Ok(services)
 	}
 	
 }
