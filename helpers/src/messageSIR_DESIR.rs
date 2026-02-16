@@ -20,6 +20,8 @@ pub mod message_codes
 	pub const OK_EXTEND_CIRCUIT: u8 = 15;
 	pub const DELETE_CIRCUIT: u8 = 16;
 	pub const OK_DELETE_CIRCUIT: u8 = 17;
+
+	pub const SEND_MSG: u8 = 18;
 }
 
 #[derive(Debug)]
@@ -42,8 +44,21 @@ pub enum Messages
 	ExtendCircuit(ExtendCircuitMessage),
 	OkExtendCircuit(OkExtendCircuitMessage),
 	DeleteCircuit(DeleteCircuitMessage),
-	OkDeleteCircuit(OkDeleteCircuitMessage)
+	OkDeleteCircuit(OkDeleteCircuitMessage),
+	SendMsg(SendMsgMessage),
 }
+
+#[derive(Debug)]
+pub struct SendMsgMessage {
+	pub message: String,
+}
+
+impl SendMsgMessage {
+	pub fn new(message: String) -> Self {
+		Self { message }
+	}
+}
+
 #[derive(Clone, Debug)]
 pub struct Node{
 	pub address: String,
@@ -419,6 +434,14 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let status = message[1];
 			Messages::OkDeleteCircuit(OkDeleteCircuitMessage::new(status))
 		}
+		message_codes::SEND_MSG => {
+			const HEADER_SIZE: usize = 1;
+
+			let msg = String::from_utf8(message[HEADER_SIZE..].to_vec())
+				.unwrap_or_default();
+
+			Messages::SendMsg(SendMsgMessage::new(msg))
+		},
 		_ => {
 			Messages::NotAMessage
 		}
@@ -502,6 +525,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::OkDeleteCircuit(_) => {
 			message_codes::OK_DELETE_CIRCUIT
 		},
+		Messages::SendMsg(_) => {
+			message_codes::SEND_MSG
+		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
 		}
@@ -567,10 +593,14 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::DeleteCircuit(message_spec) => {
 			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
-		}
+		},
 		Messages::OkDeleteCircuit(message_spec) => {
 			serialized.push(message_spec.status);
-		}
+		},
+		Messages::SendMsg(message_spec) => {
+			let mut msg = message_spec.message.as_bytes().to_vec();
+			serialized.append(&mut msg);
+		},
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();
 	serialized.splice(0..0, size.iter().cloned());
