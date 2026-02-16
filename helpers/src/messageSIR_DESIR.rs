@@ -20,8 +20,8 @@ pub mod message_codes
 	pub const OK_EXTEND_CIRCUIT: u8 = 15;
 	pub const DELETE_CIRCUIT: u8 = 16;
 	pub const OK_DELETE_CIRCUIT: u8 = 17;
-
 	pub const SEND_MSG: u8 = 18;
+	pub const TOR_WRAPPER: u8 = 19;
 }
 
 #[derive(Debug)]
@@ -46,8 +46,20 @@ pub enum Messages
 	DeleteCircuit(DeleteCircuitMessage),
 	OkDeleteCircuit(OkDeleteCircuitMessage),
 	SendMsg(SendMsgMessage),
+	TorWrapper(TorWrapperMessage),
 }
 
+#[derive(Debug)]
+pub struct TorWrapperMessage {
+	pub circ_id: usize,
+	pub data: Vec<u8>,
+}
+
+impl TorWrapperMessage {
+	pub fn new(circ_id: usize, data: Vec<u8>) -> Self {
+		Self { circ_id, data }
+	}
+}
 #[derive(Debug)]
 pub struct SendMsgMessage {
 	pub message: String,
@@ -442,6 +454,19 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 
 			Messages::SendMsg(SendMsgMessage::new(msg))
 		},
+		message_codes::TOR_WRAPPER => {
+			let fields = pop_with_usize_len(&message[1..], 2);
+
+			let circ_id =
+				usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+
+			let data = fields[1].clone();
+
+			Messages::TorWrapper(
+				TorWrapperMessage::new(circ_id, data)
+			)
+		},
+
 		_ => {
 			Messages::NotAMessage
 		}
@@ -528,6 +553,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::SendMsg(_) => {
 			message_codes::SEND_MSG
 		},
+		Messages::TorWrapper(_) => {
+			message_codes::TOR_WRAPPER
+		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
 		}
@@ -600,6 +628,15 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::SendMsg(message_spec) => {
 			let mut msg = message_spec.message.as_bytes().to_vec();
 			serialized.append(&mut msg);
+		},
+		Messages::TorWrapper(msg) => {
+			push_with_custom_len(
+				&mut serialized,
+				&[
+					msg.circ_id.to_be_bytes().as_ref(),
+					msg.data.as_ref(),
+				]
+			);
 		},
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();
