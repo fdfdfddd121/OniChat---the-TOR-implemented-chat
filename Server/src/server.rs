@@ -63,20 +63,23 @@ impl Server {
 	//handles the conversation with the other side
 	async fn handle_connection(&self, mut conn: TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
-		let mut buffer = vec![0u8; SIZE];
-		conn.read_exact(&mut buffer).await?;
-		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
-		if message_size <= 1 << 30usize { //check if message is from protocol
-			buffer = vec![0u8; message_size];
-		} else {
-			buffer = vec![0u8; 2048];
-		}
 		loop {
-			let size = conn.read(&mut buffer).await?;
+			let mut buffer = vec![0u8; SIZE];
+			if conn.read_exact(&mut buffer).await.is_err() {
+				break;
+			}
+			let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
+			if message_size <= 1 << 30usize { //check if message is from protocol
+				buffer = vec![0u8; message_size];
+			} else {
+				buffer = vec![0u8; 2048];
+			}
+			let size = conn.read_exact(&mut buffer).await?;
 			if size == 0 {
 				break;
 			}
 			let message = deserialize_message(buffer.clone());
+			
 			if let Messages::LoginReq(login) = message {
 				let username = login.username;
 				let password = login.password;
@@ -106,7 +109,10 @@ impl Server {
 						let database = self.database.clone();
 						let session = Session::new(token.clone(), username.clone(), 1 * 60);
 						self.sessions.lock().await.insert(token.clone(), session);
-						database.set_token(&username, &token);
+						let token_clone = token.clone();
+						let check = tokio::task::spawn_blocking( move || {
+							database.set_token(&username, &token_clone)
+						}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						let message = Messages::LoginOk(LoginOkMassage { token: token.clone() });
 						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
@@ -200,8 +206,10 @@ impl Server {
 				let database = self.database.clone();
 				let address = add_node.address.clone();
 				let node_type = add_node.node_type.clone();
+				let e = add_node.public_key.e.clone();
+				let n = add_node.public_key.n.clone();
 				let check = tokio::task::spawn_blocking(move || {
-					database.add_node(&address[..], &node_type[..])
+					database.add_node(&address[..], &node_type[..],e,n)
 				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 				if !check {
 					let message = Messages::NodeFail(NodeFailMessage::new("failed to add node".to_string()));
@@ -392,7 +400,8 @@ impl Server {
 						let reply = timeout(Duration::from_secs(10), conn.read(&mut buf)).await;
 						match reply {
 							Ok(Ok(size)) => {
-								if let Messages::NodeAlive(alive) = deserialize_message(buf[8..size].to_vec()) {
+								let header_size = size_of::<usize>();
+								if let Messages::NodeAlive(alive) = deserialize_message(buf[header_size..size].to_vec()) {
 									if alive.pong == id {
 										println!("node answered");
 										continue;

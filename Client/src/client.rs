@@ -1,13 +1,14 @@
 use helpers::messageSIR_DESIR::Messages::GetHiddenServices;
 use helpers::AES::KEY_BYTES;
+use helpers::RSA::PublicKey;
 use helpers::{messageSIR_DESIR::Messages::NotAMessage, messageSIR_DESIR::*, Diffie_Hellman, AES};
 use num_bigint::BigUint;
 use rand;
+use rand::rngs::StdRng;
 use rand::{rng, seq::IteratorRandom, Rng, RngExt, SeedableRng};
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
-use rand::rngs::StdRng;
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, Mutex};
@@ -27,12 +28,10 @@ pub struct Client {
 
 const SERVER_ADDRESS: &'static str = "server:38550";
 const LOGIN_OPTION: u8 = SIGNUP_OPTION - 1;
-const SIGNUP_OPTION: u8 = GET_NODES_OPTION - 1;
-const GET_NODES_OPTION: u8 = CREATE_CIRCUIT_OPTION - 1;
-const CREATE_CIRCUIT_OPTION: u8 = EXTEND_CIRCUIT_OPTION - 1;
-const EXTEND_CIRCUIT_OPTION: u8 = DELETE_CIRCUIT_OPTION - 1;
+const SIGNUP_OPTION: u8 = CONNECT_TO_CLIENT - 1;
+const CONNECT_TO_CLIENT: u8 = DELETE_CIRCUIT_OPTION - 1;
 const DELETE_CIRCUIT_OPTION: u8 = EXIT_OPTION - 1;
-const EXIT_OPTION: u8 = 7;
+const EXIT_OPTION: u8 = 5;
 const NUMBER_OF_NODES: usize = 2;
 
 impl Client {
@@ -65,9 +64,7 @@ impl Client {
             println!("--- Menu ---");
             println!("1. login");
             println!("2. Register");
-            println!("3. Get nodes list");
-	        println!("4. Create Circuit");
-	        println!("5. Extend Circuit");
+            println!("3. Connect to user");
 	        println!("6. Delete Circuit");
             println!("7. Exit");
             println!("Enter your choice:");
@@ -87,18 +84,22 @@ impl Client {
 	                self.signup().await?;
                 }
 
-                GET_NODES_OPTION => {
-                    println!("Get nodes selected");
-	                self.get_nodes().await?;
+                CONNECT_TO_CLIENT => {
+                    println!("Connect to client selected");
+	                let choice = self.choose_service().await;
+	                if choice == usize::MAX
+	                {
+		                println!("Invalid choice");
+		                continue;
+	                }
+	                let service = {
+		                let services = self.services.lock().await;
+		                services[choice].clone()
+	                };
+	                println!("service selected: {:?}", service);
+	                println!("building to client");
+	                self.build_circuit(service).await?;
                 }
-	            
-	            CREATE_CIRCUIT_OPTION => {
-		            println!("Create circuit");
-	            }
-	            
-	            EXTEND_CIRCUIT_OPTION => {
-		            println!("Extend circuit");
-	            }
 	            
 	            DELETE_CIRCUIT_OPTION => {
 		            println!("DELETE circuit");
@@ -126,10 +127,13 @@ impl Client {
 	// }
 	
 	async fn delete_circuit(self: &Arc<Self>, circuit_id:usize) -> Result<(), Error> {
-		let mut conversations = self.conversations.lock().await;
-		let stream = conversations.get_mut(&circuit_id).unwrap();
+		let mut stream = {
+			let mut conversations = self.conversations.lock().await;
+			conversations.remove(&circuit_id).unwrap()
+		};
 		stream.write_all(&*serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id)))).await?;
-		let message = Client::read_from_stream(stream).await.try_into().unwrap();
+		let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+		self.conversations.lock().await.insert(circuit_id, stream);
 		if let Messages::OkDeleteCircuit(ok) = message
 		{
 			if ok.status != 1 {
@@ -156,10 +160,13 @@ impl Client {
 		let mut rng = StdRng::from_rng(&mut rand::rng());
 		rng.fill_bytes(&mut salt);
 		
-		let mut conversations = self.conversations.lock().await;
-		let stream = conversations.get_mut(&circuit_id).unwrap();
+		let mut stream = {
+			let mut conversations = self.conversations.lock().await;
+			conversations.remove(&circuit_id).unwrap()
+		};
 		stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone(), public_secret.clone(), salt.clone())))).await?;
-		let message = Client::read_from_stream(stream).await.try_into().unwrap();
+		let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+		self.conversations.lock().await.insert(circuit_id, stream);
 		if let Messages::OkExtendCircuit(ok) = message
 		{
 			if ok.status != 1 {
@@ -223,84 +230,88 @@ impl Client {
 	}
 	
 	async fn build_circuit(self: &Arc<Self>, service:HService) -> Result<(), Error>{
-		if self.conversations.lock().await.len() > 0 {
-			let circuit_id:usize;
-			let end = self.nodes.lock().await
-			                 .iter()
-			                 .filter(|node| {
-				                 node.node_type.contains('E')
-			                 })
-			                 .cloned()
-			                 .choose(&mut rand::rng())
-			                 .unwrap();
-			circuit_id = self.circuit_to_end(&end).await?;
-			let snapshot = {
-				let circuit_table = self.circuit_table.lock().await;
-				circuit_table.get(&circuit_id).unwrap().clone()
-			};
-			let rendezvous = self.nodes.lock().await.iter().filter(|node| {
-				node.node_type.contains('R') && !snapshot.iter().any(|node_key| node_key.0 == **node)
-			}).cloned().choose(&mut rand::rng()).unwrap();
-			self.extend_circuit(rendezvous.clone(),circuit_id).await?;
-			let message = Messages::MakeRendezvous(MakeRendezvousMessage::new(circuit_id));
-			let mut stream = {
+		println!("[BUILD] acquiring nodes lock");
+		let end = self.get_rand_end().await;
+		println!("[BUILD] nodes lock acquired");
+		
+		println!("[BUILD] creating circuit to end {}", end.address);
+		let circuit_id = self.circuit_to_end(&end).await?;
+		println!("[BUILD] circuit created with id {}", circuit_id);
+		let snapshot = {
+			let circuit_table = self.circuit_table.lock().await;
+			circuit_table.get(&circuit_id).unwrap().clone()
+		};
+		let nodes_snap = {
+			let nodes = self.nodes.lock().await;
+			nodes.clone()
+		};
+		let rendezvous = nodes_snap.iter().filter(|node| {
+			node.node_type.contains('R') && !snapshot.iter().any(|node_key| node_key.0 == **node)
+		}).cloned().choose(&mut rand::rng()).unwrap();
+		println!("[BUILD] extending circuit with node {:?}", rendezvous.address);
+		self.extend_circuit(rendezvous.clone(), circuit_id).await?;
+		println!("[BUILD] extend_circuit done");
+		let message = Messages::MakeRendezvous(MakeRendezvousMessage::new(circuit_id));
+		let mut stream = {
+			let mut conversations = self.conversations.lock().await;
+			conversations.remove(&circuit_id)
+		}.unwrap();
+		stream.write_all(&*serialize_message(&message)).await?;
+		let response:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+		self.conversations.lock().await.insert(circuit_id, stream);
+		
+		if let Messages::OkRendezvous(ok) = response
+		{
+			if ok.status != 1 {
+				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
+			}
+			let service_node = self.nodes.lock().await.iter().find(|node| {node.address == service.address}).unwrap().clone();
+			let end = self.get_rand_end().await;
+			let send_id = self.circuit_to_end(&end).await?;
+			self.extend_circuit(service_node,send_id).await?;
+			let private_secret = Diffie_Hellman::generate_private_secret();
+			let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
+			let mut salt: Vec<u8> = Vec::new();
+			rng().fill_bytes(&mut salt);
+			println!("[BUILD] sending service");
+			let message = Messages::ServiceReport(ServiceReportMessage::new(ok.circ_id,send_id, service.circuit_id,rendezvous.address.clone() ,serialize_message(&Messages::E2EE(E2EEMessage::new(public_secret, salt.clone()))),self.username.lock().await.clone()));
+			let mut service_stream = {
 				let mut conversations = self.conversations.lock().await;
-				conversations.remove(&circuit_id) }.unwrap();
-			stream.write_all(&*serialize_message(&message)).await?;
-			let response:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-			self.conversations.lock().await.insert(circuit_id, stream);
+				conversations.remove(&send_id).unwrap() };
+			service_stream.write_all(&serialize_message(&message)).await?;
+			self.conversations.lock().await.insert(send_id, service_stream);
+			println!("[BUILD] deleting route to service");
+			self.delete_circuit(send_id).await?;
+			println!("[BUILD] printing circuits made");
+			self.print_circuits().await;
 			
-			if let Messages::OkRendezvous(ok) = response
-			{
-				if ok.status != 1 {
-					return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
-				}
-				let service_node = self.nodes.lock().await.iter().find(|node| {node.address == service.address}).unwrap().clone();
-				let end = self.nodes
-				              .lock().await.iter()
-				              .filter(|node| {
-					              node.node_type.contains('E')
-				              })
-				              .cloned()
-				              .choose(&mut rand::rng())
-				              .unwrap();
-				let send_id = self.circuit_to_end(&end).await?;
-				self.extend_circuit(service_node,send_id).await?;
-				let private_secret = Diffie_Hellman::generate_private_secret();
-				let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
-				let mut salt: Vec<u8> = Vec::new();
-				rng().fill_bytes(&mut salt);
-				
-				let message = Messages::ServiceReport(ServiceReportMessage::new(ok.circ_id, rendezvous.address.clone() ,serialize_message(&Messages::E2EE(E2EEMessage::new(public_secret, salt.clone()))),self.username.lock().await.clone()));
-				let mut service_stream = {
-					let mut conversations = self.conversations.lock().await;
-					conversations.remove(&send_id).unwrap() };
-				service_stream.write_all(&serialize_message(&message)).await?;
-				self.conversations.lock().await.insert(send_id, service_stream);
-				
-				let (tx, rx) = oneshot::channel();
-				
-				self.pending_ok_reports
-				    .lock()
-				    .await
-				    .insert(circuit_id, tx);
-				
-				let ok = rx.await.unwrap();
-				if ok.status != 1 {
-					return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
-				}
-				let data = deserialize_message(ok.message);
-				#[allow(non_snake_case)] if let Messages::OkE2EE(ok_E2EE) = data {
-					let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok_E2EE.public_secret.clone()));
-					let info = "E2EE ".to_owned() + &self.username.lock().await.clone() + " " + &service.username;
-					let aes = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
-					self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().insert(0, (Node::new(String::new(), String::new(), String::new()), BigUint::from_bytes_be(&aes.clone())));
-				}
+			let (tx, rx) = oneshot::channel();
+			println!("[BUILD] inserting pending sender for circ {}", circuit_id);
+			self.pending_ok_reports
+			    .lock()
+			    .await
+			    .insert(circuit_id, tx);
+			println!("[BUILD] waiting for OkServiceReport on circ {}", circuit_id);
+			let ok = rx.await.unwrap();
+			if ok.status != 1 {
+				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
+			}
+			let data = deserialize_message(ok.message);
+			println!("[BUILD] received OkServiceReport for circ {}", ok.circ_id);
+			
+			#[allow(non_snake_case)] if let Messages::OkE2EE(ok_E2EE) = data {
+				let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok_E2EE.public_secret.clone()));
+				let info = "E2EE ".to_owned() + &self.username.lock().await.clone() + " " + &service.username;
+				let aes = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
+				self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().insert(0, (Node::new(String::new(), String::new(), PublicKey{e:BigUint::new(Vec::new()),n:BigUint::new(Vec::new())}), BigUint::from_bytes_be(&aes.clone())));
 			}
 		}
 		Ok(())
 	}
 	async fn add_service(self: &Arc<Self>, username: &str) -> Result<(), Error> {
+		if self.nodes.lock().await.len() == 0 {
+			return Err(Error::new(ErrorKind::Other,"NO NODES FOR SERVICE"));
+		}
 		let service = self.nodes.lock().await.iter().filter(|&n| n.node_type.contains('S')).cloned().choose(&mut rand::rng()).expect("can't add service");
 		let circ_id = self.circuit_to_end(&service).await?;
 		let mut stream = {
@@ -338,58 +349,65 @@ impl Client {
 				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
 			}
 			self.delete_circuit(hidden_id).await?;
+			return Ok(());
 		}
 		Err(Error::new(ErrorKind::Other, "failed to remove service"))
 	}
 	
 	async fn service_reader(self: &Arc<Self>)
 	{
-		while self.hidden_service.lock().await.is_none(){
-			tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-		}
+		println!("starting service reader");
 		loop {
-			if self.hidden_service.lock().await.is_none() {
-				break;
+			let hidden_opt = { self.hidden_service.lock().await.clone() };
+			if hidden_opt.is_none() {
+				tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+				continue;
 			}
-			let hidden_id = {
-				let hidden_service = self.hidden_service.lock().await;
-				hidden_service.clone().unwrap()
-			};
-			let mut stream = {
-				let mut conversations = self.conversations.lock().await;
-				conversations.remove(&hidden_id).unwrap()
-			};
-			let message:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-			if let Messages::OkServiceReport(ok) = message {
-				if ok.status != 1 {
-					continue;
-				}
-				let sender_update = {
-					let mut pending = self.pending_ok_reports.lock().await;
-					pending.remove(&ok.circ_id)
-				};
-				if let Some(sender_update) = sender_update {
-					let _ = sender_update.send(ok);
-				}
-			}
-			else if let Messages::ServiceReport(service_report) = message {
-				self.link_to_report(service_report).await.expect("failed to link");
-			}
+			break;
 		}
+		// loop {
+		// 	if self.hidden_service.lock().await.is_none() {
+		// 		break;
+		// 	}
+		// 	let hidden_id = {
+		// 		let hidden_service = self.hidden_service.lock().await;
+		// 		hidden_service.clone().unwrap()
+		// 	};
+		// 	let mut stream = {
+		// 		let mut conversations = self.conversations.lock().await;
+		// 		conversations.remove(&hidden_id).unwrap()
+		// 	};
+		// 	println!("[READER] reading from circuit {}", hidden_id);
+		// 	let message:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+		// 	println!("[READER] received message: {:?}", message);
+		// 	if let Messages::OkServiceReport(ok) = message {
+		// 		if ok.status != 1 {
+		// 			continue;
+		// 		}
+		// 		let sender_update = {
+		// 			let mut pending = self.pending_ok_reports.lock().await;
+		// 			pending.remove(&ok.circ_id)
+		// 		};
+		// 		if let Some(sender_update) = sender_update {
+		// 			println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
+		// 			let _ = sender_update.send(ok);
+		// 		}
+		// 		else {
+		// 			println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
+		// 		}
+		// 	}
+		// 	else if let Messages::ServiceReport(service_report) = message {
+		// 		println!("[Reader] resolving link");
+		// 		self.link_to_report(service_report).await.expect("failed to link");
+		// 	}
+		// }
 	}
 	
 	async fn link_to_report(self: &Arc<Self>, report:ServiceReportMessage) -> Result<(), Error>
 	{
-		let E2EE = deserialize_message(report.message);
-		if let Messages::E2EE(e2ee) = E2EE {
-			let end = self.nodes
-			              .lock().await.iter()
-			              .filter(|node| {
-				              node.node_type.contains('E')
-			              })
-			              .cloned()
-			              .choose(&mut rand::rng())
-			              .unwrap();
+		let e2ee_message = deserialize_message(report.message);
+		if let Messages::E2EE(e2ee) = e2ee_message {
+			let end = self.get_rand_end().await;
 			let circuit_id = self.create_circuit(&end).await?;
 			let rendezvous = {
 				let mut nodes = self.nodes.lock().await;
@@ -409,14 +427,7 @@ impl Client {
 					let services = self.services.lock().await;
 					services.iter().find(|service| service.address == report.address).unwrap().clone()
 				};
-				let end = self.nodes
-				              .lock().await.iter()
-				              .filter(|node| {
-					              node.node_type.contains('E')
-				              })
-				              .cloned()
-				              .choose(&mut rand::rng())
-				              .unwrap();
+				let end = self.get_rand_end().await;
 				let service_id = self.create_circuit(&end).await?;
 				let service_node = {
 					let nodes = self.nodes.lock().await;
@@ -444,17 +455,40 @@ impl Client {
 				let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()), &BigUint::from_bytes_be(&e2ee.public_secret.clone()));
 				let info = "E2EE ".to_owned() + &service.username + " " + &self.username.lock().await.clone();
 				let aes_key = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
-				self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().insert(0, (Node::new(String::new(), String::new(), String::new()), BigUint::from_bytes_be(&aes_key.clone())));
+				println!("[LINK] made aes key: {:?}", aes_key);
+				self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().insert(0, (Node::new(String::new(), String::new(), PublicKey{e:BigUint::new(Vec::new()),n:BigUint::new(Vec::new())}), BigUint::from_bytes_be(&aes_key.clone())));
 			}
 		}
 		Err(Error::new(ErrorKind::Other, "failed to link circuit"))
 	}
 	
+	async fn get_rand_end(&self) -> Node {
+		let fav_guard = self.favored_guard.lock().await.clone();
+		
+		self.nodes
+		    .lock()
+		    .await
+		    .iter()
+		    .filter(|node| {
+			    node.node_type.contains('E') &&
+				    match &fav_guard {
+					    Some(g) => *node != g,
+					    None => true,
+				    }
+		    })
+		    .cloned()
+		    .choose(&mut rand::rng())
+		    .unwrap()
+	}
+
+	
 	async fn circuit_to_end(self: &Arc<Self>, end:&Node) -> Result<usize, Error>{
 		if self.nodes.lock().await.len() > 0 {
 			let circuit_id: usize;
 			if self.favored_guard.lock().await.is_none() {
-				let guard = self.nodes.lock().await.iter().filter(|node| node.node_type.contains('G') && *node != end).cloned().choose(&mut rand::rng()).unwrap();
+				let guard = self.nodes.lock().await.iter()
+					.filter(|node| node.node_type.contains('G') && *node != end)
+					.cloned().choose(&mut rand::rng()).unwrap();
 				let mut fav_guard = self.favored_guard.lock().await;
 				*fav_guard = Some(guard.clone());
 				circuit_id = self.create_circuit(&guard).await?;
@@ -496,14 +530,18 @@ impl Client {
 		let message = serialize_message(&Messages::GetNodes(GetNodesMessage::new(self.token.lock().await.clone())));
 		
 		let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
+		println!("[GETNODES] getting from server");
 		stream.write_all(&message).await?;
 		
 		let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+		println!("[GETNODES] read from server: {:?}", message);
 		if let Messages::NodesList(list) = message
 		{
 			println!("--- Nodes list ---");
-			let mut nodes = self.nodes.lock().await;
-			*nodes = list.nodes.clone();
+			{
+				let mut nodes = self.nodes.lock().await;
+				*nodes = list.nodes.clone();
+			}
 			self.print_nodes().await;
 		}
 		Ok(())
@@ -518,10 +556,17 @@ impl Client {
 		if let Messages::HiddenServicesList(list) = message
 		{
 			println!("--- Services list ---");
-			let mut services = self.services.lock().await;
-			*services = list.services.clone();
-			let username = self.username.lock().await.clone();
-			services.remove(self.services.lock().await.iter().position(|service| service.username == username).unwrap());
+			{
+				let mut services = self.services.lock().await;
+				let username = self.username.lock().await.clone();
+				*services = list.services.clone();
+				// find the index while holding the same lock
+				if let Some(pos) = services.iter().position(|s| s.username == username) {
+					println!("Found pos: {:?}", pos);
+					services.remove(pos);
+				}
+			}
+
 			self.print_services().await;
 		}
 		Ok(())
@@ -561,18 +606,21 @@ impl Client {
 		if let Messages::LoginOk(login) = message
 		{
 			println!("registered in successfully");
-			let mut token = self.token.lock().await;
-			let mut username = self.username.lock().await;
-			*token = login.token;
-			*username = username.parse().unwrap();
+			{
+				let mut token = self.token.lock().await;
+				let mut self_username = self.username.lock().await;
+				*token = login.token;
+				*self_username = username.to_string();
+			}
 			self.get_nodes().await?;
-			self.get_services().await?;
 			self.add_service(&username).await?;
+			self.get_services().await?;
 		} else if let Messages::SignupDeny(signup) = message
 		{
 			let mut token = self.token.lock().await;
 			*token = signup.error;
 		}
+		self.print_circuits().await;
 		Ok(())
 	}
 	
@@ -595,37 +643,57 @@ impl Client {
 		if let Messages::LoginOk(login) = message
 		{
 			println!("login successful");
-			let mut token = self.token.lock().await;
-			let mut username = self.username.lock().await;
-			*token = login.token;
-			*username = username.parse().unwrap();
+			{
+				let mut token = self.token.lock().await;
+				let mut self_username = self.username.lock().await;
+				println!("lock successful");
+				*token = login.token;
+				println!("set token");
+				*self_username = username.to_string();
+				println!("set username");
+			}
 			self.get_nodes().await?;
-			self.get_services().await?;
 			self.add_service(&username).await?;
+			self.get_services().await?;
 		} else if let Messages::LoginDeny(login) = message
 		{
 			let mut token = self.token.lock().await;
 			*token = login.error;
 		}
+		self.print_circuits().await;
 		Ok(())
 	}
 	
 	//gets the user's chosen service
 	async fn choose_service(self: &Arc<Self>) -> usize {
-		let mut choice;
+		self.get_services().await.expect("failed to refresh services");
 		loop {
+			if(self.services.lock().await.is_empty())
+			{
+				break usize::MAX;
+			}
 			println!("Choose service from list:");
 			self.print_services().await;
+			
 			let mut chosen = String::new();
 			std::io::stdin().read_line(&mut chosen).expect("failed to get input");
-			choice = chosen.trim().parse().unwrap_or(0);
-			if choice > self.services.lock().await.len(){
+			let choice: usize = match chosen.trim().parse() {
+				Ok(num) => num,
+				Err(_) => {
+					println!("Invalid input");
+					continue;
+				}
+			};
+			
+			let services_len = self.services.lock().await.len();
+			if choice == 0 || choice > services_len {
 				println!("Invalid choice");
-			} else {
-				break;
+				continue;
 			}
+			
+			return choice - 1;
 		}
-		choice
+
 	}
 	
 	//creates a byte vector for a login message from a given username and password
@@ -655,7 +723,8 @@ impl Client {
 	//prints the services saved
 	async fn print_services(self: &Arc<Self>) {
 		let mut i = 1;
-		for service in self.services.lock().await.iter() {
+		let services_snapshot = self.services.lock().await.clone();
+		for service in services_snapshot.iter() {
 			println!("{}: {} for {} at circ {}", i, service.address, service.username, service.circuit_id);
 			i += 1;
 		}
@@ -666,7 +735,15 @@ impl Client {
 		let mut keys: Vec<_> = self.conversations.lock().await.keys().cloned().collect();
 		keys.sort();
 		for key in keys {
-			println!("{}: circuit {} starts with ip {}", i,key, self.circuit_table.lock().await[&key].first().unwrap().0.address);
+			let circuit = {
+				let circuits = self.circuit_table.lock().await;
+				circuits.get(&key).unwrap().clone()
+			};
+			println!("{}: circuit {} starts with ip {}", i,key, circuit.first().unwrap().0.address);
+			for node in circuit {
+				print!("node : {:?} with key: {} ->  ", node.0, node.1);
+			}
+			println!();
 			i += 1;
 		}
 	}
@@ -722,6 +799,12 @@ impl Client {
 	        }
 	        else if let Messages::HiddenServicesList(list) = message{
 		        return Messages::HiddenServicesList(list)
+	        }
+	        else if let Messages::OkRendezvous(ok) = message{
+		        return Messages::OkRendezvous(ok)
+	        }
+	        else if let Messages::OkLinkRendezvous(ok) = message{
+		        return Messages::OkLinkRendezvous(ok)
 	        }
             else
             {

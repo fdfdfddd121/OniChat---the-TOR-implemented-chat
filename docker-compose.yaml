@@ -66,7 +66,7 @@ services:
     build:
       context: .
       dockerfile: Docker/Node.Dockerfile
-    command: ["./node", "SR"]
+    command: ["./node", "GSR"]
     container_name: node3
     networks:
       - nodenet
@@ -75,3 +75,69 @@ services:
     security_opt:
       - seccomp=unconfined
 
+
+  client2:
+    build:
+      context: .
+      dockerfile: Docker/Client.Dockerfile
+    stdin_open: true
+    tty: true
+    environment:
+      - RUST_BACKTRACE=1
+    container_name: client2
+    networks:
+      - nodenet
+    depends_on:
+      - server
+      - node1
+      - node2
+      - node3
+      - node4
+      - node5
+      - node6
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+
+  node4:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "M"]
+    container_name: node4
+    networks:
+      - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+
+  node5:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "E"]
+    container_name: node5
+    networks:
+      - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+
+  node6:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "SR"]
+    container_name: node6
+    networks:
+      - nodenet
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined

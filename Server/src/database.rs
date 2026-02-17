@@ -1,9 +1,11 @@
+use num_bigint::BigUint;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::fallible_streaming_iterator::FallibleStreamingIterator;
 use rusqlite::params;
 use sha2::Digest;
 use helpers::messageSIR_DESIR::{HService, Node};
+use helpers::RSA::PublicKey;
 
 const DATABASE_FILE: &str = "/app/data/torDB.sqlite";
 
@@ -23,12 +25,16 @@ impl Database {
 		let manager = SqliteConnectionManager::file(DATABASE_FILE);
 		let pool = r2d2::Pool::new(manager).expect("Failed to create pool.");
 		let connection = pool.get().unwrap();
-		let err = connection.execute("DELETE FROM nodes", []);
+		let err = connection.execute("DELETE FROM NODES", []);
+		if err.is_err() {
+			println!("failed to create user table");
+		}
+		let err = connection.execute("DELETE FROM HSERVICE", []);
 		if err.is_err() {
 			println!("failed to create user table");
 		}
 		// Reset the auto-increment sequence
-		let err = connection.execute("DELETE FROM sqlite_sequence WHERE name='nodes'", []);
+		let err = connection.execute("DELETE FROM sqlite_sequence WHERE name='NODES'", []);
 		if err.is_err() {
 			println!("failed to create user table");
 		}
@@ -38,7 +44,7 @@ impl Database {
 		if err.is_err() {
 			println!("failed to create user table");
 		}
-		let query = "CREATE TABLE IF NOT EXISTS NODES (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT NOT NULL, TYPE TEXT NOT NULL, RSAKEY TEXT NOT NULL);";
+		let query = "CREATE TABLE IF NOT EXISTS NODES (ID INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, ADDRESS TEXT UNIQUE NOT NULL, TYPE TEXT NOT NULL, e BLOB NOT NULL, n BLOB NOT NULL);";
 		let err = connection.execute(query, []);
 		if err.is_err() {
 			println!("failed to create user table");
@@ -116,11 +122,11 @@ impl Database {
 		Ok(true)
 	}
 	
-	pub fn add_node(&self, address: &str, node_type: &str) -> rusqlite::Result<bool> {
+	pub fn add_node(&self, address: &str, node_type: &str, e: BigUint, n: BigUint) -> rusqlite::Result<bool> {
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection
-			.prepare("INSERT INTO NODES (ADDRESS, TYPE) VALUES (?1, ?2)")?;
-		statement.execute(params![address, node_type])?;
+			.prepare("INSERT OR IGNORE INTO NODES (ADDRESS, TYPE, e, n) VALUES (?1, ?2, ?3, ?4)")?;
+		statement.execute(params![address, node_type, e.to_bytes_be(), n.to_bytes_be()])?;
 		Ok(true)
 	}
 	
@@ -141,17 +147,18 @@ impl Database {
 		Ok(())
 	}
 	
-	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(Node,u8)>> {
+	pub fn get_nodes(&self) -> rusqlite::Result<Vec<(Node,u64)>> {
 		let mut nodes= vec![];
 		let connection = self.connection.get().unwrap();
-		let mut statement = connection.prepare("SELECT ADDRESS, TYPE, ID, RSAKEY FROM NODES")?;
+		let mut statement = connection.prepare("SELECT ADDRESS, TYPE, ID, e, n FROM NODES")?;
 		let mut rows = statement.query([])?;
 		while let Some(row) = rows.next()? {
 			let address: String = row.get(0)?;
 			let types: String = row.get(1)?;
-			let id: u8 = row.get(2)?;
-			let rsakey: String = row.get(3)?;
-			nodes.push((Node::new(address,types, rsakey), id));
+			let id: i64 = row.get(2)?;
+			let e = BigUint::from_bytes_be(&row.get::<_,Vec<u8>>(3)?);
+			let n = BigUint::from_bytes_be(&row.get::<_,Vec<u8>>(4)?);
+			nodes.push((Node::new(address,types, PublicKey{e,n}), id as u64));
 		}
 		Ok(nodes)
 	}
@@ -172,7 +179,7 @@ impl Database {
 		Ok(true)
 	}
 	
-	pub fn get_services(&self) -> rusqlite::Result<Vec<(HService,u8)>> {
+	pub fn get_services(&self) -> rusqlite::Result<Vec<(HService,u64)>> {
 		let mut services= vec![];
 		let connection = self.connection.get().unwrap();
 		let mut statement = connection.prepare("SELECT ADDRESS, CIRCUITID, USERNAME, ID FROM HSERVICE")?;
@@ -181,8 +188,8 @@ impl Database {
 			let address: String = row.get(0)?;
 			let circuit_id = row.get::<_,i64>(1)? as usize;
 			let username:String = row.get(2)?;
-			let id: u8 = row.get(3)?;
-			services.push((HService::new(address,username,circuit_id), id));
+			let id: i64= row.get(3)?;
+			services.push((HService::new(address,username,circuit_id), id as u64));
 		}
 		Ok(services)
 	}

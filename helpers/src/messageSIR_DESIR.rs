@@ -1,3 +1,6 @@
+use num_bigint::BigUint;
+use num_traits::ToBytes;
+use crate::RSA::PublicKey;
 
 pub mod message_codes
 {
@@ -75,10 +78,10 @@ pub enum Messages
 pub struct Node{
 	pub address: String,
 	pub node_type: String,
-	pub rsakey: String,
+	pub rsakey: PublicKey,
 }
 impl Node {
-	pub fn new(address: String, node_type: String, rsakey: String) -> Node {
+	pub fn new(address: String, node_type: String, rsakey: PublicKey) -> Node {
 		Node{address, node_type, rsakey}
 	}
 }
@@ -173,11 +176,12 @@ pub struct AddNodeMessage
 {
 	pub address: String,
 	pub node_type: String,
+	pub public_key: PublicKey
 }
 
 impl AddNodeMessage{
-	pub fn new(address: String, node_type: String) -> AddNodeMessage {
-		AddNodeMessage{address, node_type}
+	pub fn new(address: String, node_type: String, public_key: PublicKey) -> AddNodeMessage {
+		AddNodeMessage{address, node_type, public_key}
 	}
 }
 
@@ -194,20 +198,20 @@ impl NodeFailMessage {
 
 #[derive(Debug)]
 pub struct CheckNodeMessage{
-	pub ping: u8,
+	pub ping: u64,
 }
 impl CheckNodeMessage {
-	pub fn new(ping: u8) -> CheckNodeMessage {
+	pub fn new(ping: u64) -> CheckNodeMessage {
 		CheckNodeMessage{ping}
 	}
 }
 
 #[derive(Debug)]
 pub struct NodeAliveMessage{
-	pub pong: u8,
+	pub pong: u64,
 }
 impl NodeAliveMessage {
-	pub fn new(pong: u8) -> NodeAliveMessage {
+	pub fn new(pong: u64) -> NodeAliveMessage {
 		NodeAliveMessage{pong}
 	}
 }
@@ -359,14 +363,16 @@ impl OkRemoveServiceMessage {
 
 #[derive(Debug)]
 pub struct ServiceReportMessage{
+	pub rendezvous_id:usize,
 	pub circ_id: usize,
+	pub service_id: usize,
 	pub address: String,
 	pub message: Vec<u8>,
 	pub username: String,
 }
 impl ServiceReportMessage {
-	pub fn new(circ_id: usize, address: String, message: Vec<u8>, username: String) -> ServiceReportMessage {
-		ServiceReportMessage{circ_id, address, message, username, }
+	pub fn new(rendezvous_id:usize,circ_id: usize, service_id: usize, address: String, message: Vec<u8>, username: String) -> ServiceReportMessage {
+		ServiceReportMessage{rendezvous_id,circ_id, service_id, address, message, username, }
 	}
 }
 
@@ -520,7 +526,7 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 		message_codes::ADD_NODE => {
 			const HEADER_SIZE: usize = 1;
 			
-			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 4);
 			
 			let address = String::from_utf8(fields[0].clone()).unwrap_or_else(|e| {
 				println!("{e:?}");
@@ -530,7 +536,9 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				println!("{e:?}");
 				String::new()
 			});
-			Messages::AddNode(AddNodeMessage::new(address, node_type))
+			let e = BigUint::from_bytes_be(&fields[2]);
+			let n = BigUint::from_bytes_be(&fields[3]);
+			Messages::AddNode(AddNodeMessage::new(address, node_type, PublicKey{e,n}))
 		},
 		message_codes::NODE_FAIL => {
 			const HEADER_SIZE : usize = 1;
@@ -542,12 +550,14 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 		},
 		message_codes::CHECK_NODE => {
 			const HEADER_SIZE : usize = 1;
-			let ping = message[HEADER_SIZE];
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			let ping = u64::from_be_bytes(fields[0].clone().try_into().unwrap());
 			Messages::CheckNode(CheckNodeMessage::new(ping))
 		},
 		message_codes::NODE_ALIVE => {
 			const HEADER_SIZE : usize = 1;
-			let pong = message[HEADER_SIZE];
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			let pong = u64::from_be_bytes(fields[0].clone().try_into().unwrap());
 			Messages::NodeAlive(NodeAliveMessage::new(pong))
 		},
 		message_codes::GET_NODES => {
@@ -567,12 +577,13 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				let remaining = &message[i..];
 				
 				// pop the two fields (address, type)
-				let fields = pop_with_usize_len(remaining, 3);
+				let fields = pop_with_usize_len(remaining, 4);
 				
 				let address = String::from_utf8(fields[0].clone()).unwrap_or_default();
 				let node_type = String::from_utf8(fields[1].clone()).unwrap_or_default();
-				
-				nodes.push(Node::new(address, node_type, String::try_from(fields[2].clone()).unwrap()));
+				let e = BigUint::from_bytes_be(&fields[2]);
+				let n = BigUint::from_bytes_be(&fields[3]);
+				nodes.push(Node::new(address, node_type, PublicKey{e,n}));
 				
 				// advance for each field we have
 				i += fields.iter().map(|f| f.len() + USIZE_SIZE).sum::<usize>();
@@ -654,12 +665,14 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 		},
 		message_codes::SERVICE_REPORT => {
 			const HEADER_SIZE : usize = 1;
-			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 3);
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 6);
 			let message = fields[0].clone();
 			let circ_id_from = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
 			let username = String::from_utf8(fields[2].clone()).unwrap_or_else(|_e|{String::new()});
 			let address = String::from_utf8(fields[3].clone()).unwrap_or_else(|_e|{String::new()});
-			Messages::ServiceReport(ServiceReportMessage::new(circ_id_from,address,message,username))
+			let service_id = usize::from_be_bytes(fields[4].clone().try_into().unwrap());
+			let rendezvous_id = usize::from_be_bytes(fields[5].clone().try_into().unwrap());
+			Messages::ServiceReport(ServiceReportMessage::new(rendezvous_id,circ_id_from,service_id,address,message,username))
 		},
 		message_codes::OK_SERVICE_REPORT => {
 			const HEADER_SIZE : usize = 1;
@@ -852,17 +865,17 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			serialized.append(&mut error);
 		},
 		Messages::AddNode(message_spec) => {
-			push_with_custom_len(&mut serialized, &[message_spec.address.as_ref(), message_spec.node_type.as_ref()]);
+			push_with_custom_len(&mut serialized, &[message_spec.address.as_ref(), message_spec.node_type.as_ref(), message_spec.public_key.e.to_be_bytes().as_ref(),message_spec.public_key.n.to_be_bytes().as_ref()]);
 		},
 		Messages::NodeFail(message_spec) => {
 			let mut error = Vec::from(&message_spec.error[..]);
 			serialized.append(&mut error);
 		},
 		Messages::CheckNode(message_spec) => {
-			serialized.push(message_spec.ping);
+			push_with_custom_len(&mut serialized, &[message_spec.ping.to_be_bytes().as_ref()]);
 		},
 		Messages::NodeAlive(message_spec) => {
-			serialized.push(message_spec.pong);
+			push_with_custom_len(&mut serialized, &[message_spec.pong.to_be_bytes().as_ref()]);
 		},
 		Messages::GetNodes(message_spec) => {
 			let mut token = message_spec.token.as_bytes().to_vec();
@@ -872,7 +885,7 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			let length = message_spec.nodes.len();
 			serialized.append(&mut length.to_be_bytes().to_vec());
 			for node in &message_spec.nodes {
-				push_with_custom_len(&mut serialized, &[node.address.as_ref(), node.node_type.as_ref(), node.rsakey.as_ref()]);
+				push_with_custom_len(&mut serialized, &[node.address.as_ref(), node.node_type.as_ref(), node.rsakey.e.to_be_bytes().as_ref(), node.rsakey.n.to_be_bytes().as_ref()]);
 			}
 		},
 		Messages::CreateCircuit(message_spec) => {
@@ -918,7 +931,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			serialized.push(message_spec.status);
 		},
 		Messages::ServiceReport(message_spec) => {
-			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref(),message_spec.username.as_ref(),message_spec.address.as_ref(),message_spec.circ_id.to_be_bytes().as_ref()]);
+			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref(),
+				message_spec.username.as_ref(),message_spec.address.as_ref(),
+				message_spec.service_id.to_be_bytes().as_ref(), message_spec.rendezvous_id.to_be_bytes().as_ref()]);
 		},
 		Messages::OkServiceReport(message_spec) => {
 			serialized.push(message_spec.status);
