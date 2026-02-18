@@ -280,11 +280,9 @@ impl Client {
 				conversations.remove(&send_id).unwrap() };
 			service_stream.write_all(&serialize_message(&message)).await?;
 			self.conversations.lock().await.insert(send_id, service_stream);
-			println!("[BUILD] deleting route to service");
-			self.delete_circuit(send_id).await?;
 			println!("[BUILD] printing circuits made");
 			self.print_circuits().await;
-			
+
 			let (tx, rx) = oneshot::channel();
 			println!("[BUILD] inserting pending sender for circ {}", circuit_id);
 			self.pending_ok_reports
@@ -293,6 +291,8 @@ impl Client {
 			    .insert(circuit_id, tx);
 			println!("[BUILD] waiting for OkServiceReport on circ {}", circuit_id);
 			let ok = rx.await.unwrap();
+			println!("[BUILD] deleting route to service");
+			self.delete_circuit(send_id).await?;
 			if ok.status != 1 {
 				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
 			}
@@ -365,42 +365,42 @@ impl Client {
 			}
 			break;
 		}
-		// loop {
-		// 	if self.hidden_service.lock().await.is_none() {
-		// 		break;
-		// 	}
-		// 	let hidden_id = {
-		// 		let hidden_service = self.hidden_service.lock().await;
-		// 		hidden_service.clone().unwrap()
-		// 	};
-		// 	let mut stream = {
-		// 		let mut conversations = self.conversations.lock().await;
-		// 		conversations.remove(&hidden_id).unwrap()
-		// 	};
-		// 	println!("[READER] reading from circuit {}", hidden_id);
-		// 	let message:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-		// 	println!("[READER] received message: {:?}", message);
-		// 	if let Messages::OkServiceReport(ok) = message {
-		// 		if ok.status != 1 {
-		// 			continue;
-		// 		}
-		// 		let sender_update = {
-		// 			let mut pending = self.pending_ok_reports.lock().await;
-		// 			pending.remove(&ok.circ_id)
-		// 		};
-		// 		if let Some(sender_update) = sender_update {
-		// 			println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
-		// 			let _ = sender_update.send(ok);
-		// 		}
-		// 		else {
-		// 			println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
-		// 		}
-		// 	}
-		// 	else if let Messages::ServiceReport(service_report) = message {
-		// 		println!("[Reader] resolving link");
-		// 		self.link_to_report(service_report).await.expect("failed to link");
-		// 	}
-		// }
+		loop {
+			if self.hidden_service.lock().await.is_none() {
+				break;
+			}
+			let hidden_id = {
+				let hidden_service = self.hidden_service.lock().await;
+				hidden_service.clone().unwrap()
+			};
+			let mut stream = {
+				let mut conversations = self.conversations.lock().await;
+				conversations.remove(&hidden_id).unwrap()
+			};
+			println!("[READER] reading from circuit {}", hidden_id);
+			let message:Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+			println!("[READER] received message: {:?}", message);
+			if let Messages::OkServiceReport(ok) = message {
+				if ok.status != 1 {
+					continue;
+				}
+				let sender_update = {
+					let mut pending = self.pending_ok_reports.lock().await;
+					pending.remove(&ok.circ_id)
+				};
+				if let Some(sender_update) = sender_update {
+					println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
+					let _ = sender_update.send(ok);
+				}
+				else {
+					println!("[READER] resolving pending OkServiceReport for circ {}", ok.circ_id);
+				}
+			}
+			else if let Messages::ServiceReport(service_report) = message {
+				println!("[Reader] resolving link");
+				self.link_to_report(service_report).await.expect("failed to link");
+			}
+		}
 	}
 	
 	async fn link_to_report(self: &Arc<Self>, report:ServiceReportMessage) -> Result<(), Error>

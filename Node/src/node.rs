@@ -24,13 +24,13 @@ const SIZE: usize = size_of::<usize>();
 
 
 pub struct Connection{
-	stream: Arc<Mutex<TcpStream>>,
+	stream_address: String,
 	count: usize,
 }
 
 impl Connection{
-	pub fn new(stream:Arc<Mutex<TcpStream>>)->Self{
-		Connection{stream,count:1}
+	pub fn new(stream_address:String)->Self{
+		Connection{stream_address,count:1}
 	}
 	pub fn decrease(&mut self){
 		self.count -= 1;
@@ -185,18 +185,18 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await?
 				};
 				let orig_stream = Arc::clone(&stream_arc);
 				
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::LinkRendezvous(LinkRendezvousMessage::new(forward_circuit_id, link.link_circ_id))
+					next_stream.write_all(&serialize_message(&Messages::LinkRendezvous(LinkRendezvousMessage::new(forward_circuit_id, link.link_circ_id))
 					)).await.expect("couldnt write");
 				}
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				
 				{
@@ -272,18 +272,18 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await?
 				};
 				let orig_stream = Arc::clone(&stream_arc);
 				
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::MakeRendezvous(MakeRendezvousMessage::new(forward_circuit_id))
+					next_stream.write_all(&serialize_message(&Messages::MakeRendezvous(MakeRendezvousMessage::new(forward_circuit_id))
 					)).await.expect("couldnt write");
 				}
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				
 				{
@@ -330,13 +330,13 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await?
 				};
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id,forward_circuit_id,report.service_id, report.address, report.message,report.username))
+					next_stream.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id,forward_circuit_id,report.service_id, report.address, report.message,report.username))
 					)).await.expect("couldnt write");
 				}
 			}
@@ -354,16 +354,16 @@ impl Node {
 						*table.get(&report.service_id).unwrap()
 					};
 					println!("got id's");
-					let send = {
+					let mut send = {
 						let connections = self.connections.lock().await;
-						connections.get(&target_conn).unwrap().stream.clone()
+						let address = connections.get(&target_conn).unwrap().stream_address.clone();
+						TcpStream::connect(&address).await?
 					};
 					println!("gonna lock");
 					{
-						let mut locked_send = send.lock().await;
-						println!("ip {:?}", locked_send.peer_addr());
+						println!("ip {:?}", send.peer_addr());
 						println!("sending to client");
-						locked_send.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id, target_circ, report.service_id, report.address, report.message, report.username))).as_slice()).await?;
+						send.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id, target_circ, report.service_id, report.address, report.message, report.username))).as_slice()).await?;
 					}
 				}
 			}
@@ -395,18 +395,18 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await?
 				};
 				let orig_stream = Arc::clone(&stream_arc);
 				
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(forward_circuit_id, remove.username))
+					next_stream.write_all(&serialize_message(&Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(forward_circuit_id, remove.username))
 					)).await.expect("couldnt write");
 				}
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				
 				{
@@ -467,18 +467,18 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await?
 				};
 				let orig_stream = Arc::clone(&stream_arc);
 				
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::AddHiddenService(AddHiddenServiceMessage::new(forward_circuit_id, add.address, add.username))
+					next_stream.write_all(&serialize_message(&Messages::AddHiddenService(AddHiddenServiceMessage::new(forward_circuit_id, add.address, add.username))
 					)).await.expect("couldnt write");
 				}
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				
 				{
@@ -539,15 +539,18 @@ impl Node {
 			};
 			let forward_circuit_id = next_conn.0;
 			let forward_connection_id = next_conn.1;
-			let next_stream = Arc::clone(&self.connections.lock().await.get(&forward_connection_id).unwrap().stream.clone());
-			let forward_connection_ip = next_stream.lock().await.peer_addr().unwrap().to_string();
+			let mut next_stream = {
+				let connections = self.connections.lock().await;
+				let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+				TcpStream::connect(&address).await.expect("failed to connect")
+			};
+			let forward_connection_ip = next_stream.peer_addr().unwrap().to_string();
 			{
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(forward_circuit_id)))).await.expect("couldnt write");
+					next_stream.write_all(&serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(forward_circuit_id)))).await.expect("couldnt write");
 				}
 				
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				if let OkDeleteCircuit(ok) = response_msg && ok.status == 1 {
 					{
@@ -620,23 +623,22 @@ impl Node {
 				new_id_address
 			};
 			
-			let stream2 = if already_known && self.connections.lock().await.contains_key(&address_id) {
+			let mut stream2 = if already_known && self.connections.lock().await.contains_key(&address_id) {
 				let mut connections = self.connections.lock().await;
 				let connection = connections.get_mut(&address_id).unwrap();
 				connection.increase();
-				Arc::clone(&connection.stream)
+				let address = connection.stream_address.clone();
+				TcpStream::connect(&address).await.expect("failed to connect")
 			} else {
 				let stream = TcpStream::connect(address.clone()).await.unwrap();
-				let stream = Arc::new(Mutex::new(stream));
-				self.connections.lock().await.insert(address_id.clone(), Connection::new(stream.clone()));
+				self.connections.lock().await.insert(address_id.clone(), Connection::new(address.clone()));
 				stream
 			};
 			
 			{
-				let mut locked_stream2 = stream2.lock().await;
-				locked_stream2.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id, public_secret: extend.public_secret, salt: extend.salt }))).await.expect("couldnt write");
+				stream2.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id, public_secret: extend.public_secret, salt: extend.salt }))).await.expect("couldnt write");
 			}
-			let message = Self::read_message(&stream2).await.unwrap_or_else(|| Messages::NotAMessage);
+			let message = Self::read_message(&Arc::new(Mutex::new(stream2))).await.unwrap_or_else(|| Messages::NotAMessage);
 			println!("{:?}", message);
 			
 			if let Messages::OkCircuit(ok) = message
@@ -672,19 +674,19 @@ impl Node {
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
-				let next_stream = {
+				let mut next_stream = {
 					let connections = self.connections.lock().await;
-					Arc::clone(&connections.get(&forward_connection_id).unwrap().stream.clone())
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					TcpStream::connect(&address).await.expect("failed to connect")
 				};
 				let orig_stream = Arc::clone(&stream_arc);
 				
 				{
-					let mut locked_next = next_stream.lock().await;
-					locked_next.write_all(&serialize_message(&Messages::ExtendCircuit(
+					next_stream.write_all(&serialize_message(&Messages::ExtendCircuit(
 						ExtendCircuitMessage::new(address.clone(), forward_circuit_id,extend.public_secret,extend.salt)
 					))).await.expect("couldnt write");
 				}
-				let response_msg = Self::read_message(&next_stream).await.expect("couldnt read");
+				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
 				println!("from next {:?}", response_msg);
 				
 				{
@@ -749,7 +751,7 @@ impl Node {
 			self.connections.lock().await.get_mut(&connection_id).unwrap().increase();
 		} else
 		{
-			self.connections.lock().await.insert(connection_id, Connection::new(stream_arc.clone()));
+			self.connections.lock().await.insert(connection_id, Connection::new(ip.clone()));
 		}
 		
 		let private_secret = Diffie_Hellman::generate_private_secret();
