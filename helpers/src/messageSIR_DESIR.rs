@@ -231,12 +231,13 @@ impl GetNodesMessage {
 #[derive(Debug)]
 pub struct CreateCircuitMessage {
 	pub circ_id: usize,
+	pub is_client: bool,
 	pub public_secret: Vec<u8>,
 	pub salt: Vec<u8>,
 }
 impl CreateCircuitMessage {
-	pub fn new(circ_id: usize, public_secret:Vec<u8>, salt:Vec<u8>) -> CreateCircuitMessage {
-		CreateCircuitMessage {circ_id, public_secret, salt}
+	pub fn new(circ_id: usize, is_client: bool, public_secret: Vec<u8>, salt: Vec<u8>) -> Self {
+		CreateCircuitMessage{circ_id, is_client, public_secret, salt}
 	}
 }
 
@@ -379,12 +380,14 @@ impl ServiceReportMessage {
 #[derive(Debug)]
 pub struct OkServiceReportMessage{
 	pub status: u8,
+	pub rendezvous_id:usize,
 	pub circ_id: usize,
 	pub message: Vec<u8>,
+	pub service_id: usize
 }
 impl OkServiceReportMessage {
-	pub fn new(status: u8, circ_id: usize, message: Vec<u8>) -> OkServiceReportMessage {
-		OkServiceReportMessage{status, circ_id, message}
+	pub fn new(status: u8, rendezvous_id: usize, circ_id: usize, message: Vec<u8>, service_id: usize) -> OkServiceReportMessage {
+		OkServiceReportMessage{status, rendezvous_id, circ_id, message, service_id}
 	}
 }
 
@@ -592,10 +595,11 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::NodesList(NodesListMessage::new(nodes))
 		},
 		message_codes::CREATE_CIRCUIT => {
-			let fields = pop_with_usize_len(&message[1..], 3);
+			let is_client = message[1] != 0;
+			let fields = pop_with_usize_len(&message[2..], 3);
 			let id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
 			let public_secret = fields[1].clone();
-			Messages::CreateCircuit(CreateCircuitMessage::new(id, public_secret, fields[2].clone()))
+			Messages::CreateCircuit(CreateCircuitMessage::new(id,is_client,public_secret, fields[2].clone()))
 		},
 		message_codes::OK_CIRCUIT => {
 			let status = message[1];
@@ -676,9 +680,11 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 		},
 		message_codes::OK_SERVICE_REPORT => {
 			const HEADER_SIZE : usize = 1;
-			let fields = pop_with_usize_len(&message[2..], 2);
+			let fields = pop_with_usize_len(&message[2..], 4);
 			let circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
-			Messages::OkServiceReport(OkServiceReportMessage::new(message[HEADER_SIZE].clone(),circ_id,fields[0].clone()))
+			let service_id = usize::from_be_bytes(fields[2].clone().try_into().unwrap());
+			let rendezvous_id = usize::from_be_bytes(fields[3].clone().try_into().unwrap());
+			Messages::OkServiceReport(OkServiceReportMessage::new(message[HEADER_SIZE].clone(),rendezvous_id,circ_id,fields[0].clone(),service_id))
 		},
 		message_codes::MAKE_RENDEZVOUS => {
 			const HEADER_SIZE : usize = 1;
@@ -889,6 +895,7 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 			}
 		},
 		Messages::CreateCircuit(message_spec) => {
+			serialized.push(message_spec.is_client as u8);
 			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(),message_spec.public_secret.as_ref(), message_spec.salt.as_ref()]);
 		},
 		Messages::OkCircuit(message_spec) => {
@@ -937,7 +944,7 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::OkServiceReport(message_spec) => {
 			serialized.push(message_spec.status);
-			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref()]);
+			push_with_custom_len(&mut serialized, &[&message_spec.message,message_spec.circ_id.to_be_bytes().as_ref(),message_spec.service_id.to_be_bytes().as_ref(), message_spec.rendezvous_id.to_be_bytes().as_ref()]);
 		},
 		Messages::MakeRendezvous(message_spec) => {
 			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref()]);

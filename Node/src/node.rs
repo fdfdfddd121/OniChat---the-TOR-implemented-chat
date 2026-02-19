@@ -8,8 +8,10 @@ use rand::{RngExt, SeedableRng};
 use std::collections::HashMap;
 use std::io;
 use std::io::Error;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
 use tokio::net::TcpStream;
@@ -20,16 +22,19 @@ use tokio::time::timeout;
 const ADDRESS: &str = "0.0.0.0:38666";
 const SERVER: &str = "server:38550";
 
+const NODE_PORT: u16 = 38666;
+const CLIENT_PORT: u16 = 38420;
+
 const SIZE: usize = size_of::<usize>();
 
 
 pub struct Connection{
-	stream_address: String,
+	stream_address: SocketAddr,
 	count: usize,
 }
 
 impl Connection{
-	pub fn new(stream_address:String)->Self{
+	pub fn new(stream_address:SocketAddr)->Self{
 		Connection{stream_address,count:1}
 	}
 	pub fn decrease(&mut self){
@@ -106,9 +111,15 @@ impl Node {
 	
 	//handles a connection to the node
 	async fn handle_connection(self: Arc<Self>, conn: TcpStream) -> io::Result<()> {
-		let connection_id = self.get_stream_id().await;
-		let connection_ip = conn.peer_addr()?.to_string();
-		self.addresses.lock().await.insert(connection_ip.clone(), connection_id.clone());
+		let connection_ip = conn.peer_addr()?.ip().to_string();
+		let connection_id = self.get_stream_id(&connection_ip.clone()).await;
+		let address_exists = {
+			let addresses = self.addresses.lock().await;
+			addresses.contains_key(&connection_ip)
+		};
+		if !address_exists{ self.addresses.lock().await.insert(connection_ip.clone(), connection_id.clone());
+			println!("insert id: new address {connection_ip} -> ConnectionID {connection_id}");
+		}
 		let stream_arc = Arc::new(Mutex::new(conn));
 		
 		loop {
@@ -147,6 +158,10 @@ impl Node {
 					println!("service report asked");
 					self.service_report(&stream_arc, connection_id, report).await?;
 				}
+				Messages::OkServiceReport(ok) => {
+					println!("ok report asked");
+					self.ok_service_report(&stream_arc, connection_id, ok).await?;
+				}
 				Messages::MakeRendezvous(make) => {
 					println!("make rendezvous asked");
 					self.make_rendezvous(&stream_arc, connection_id, make).await?;
@@ -165,7 +180,6 @@ impl Node {
 			}
 		}
 		println!("connection closed {}", connection_ip);
-		self.addresses.lock().await.remove(&connection_ip);
 		Ok(())
 	}
 	
@@ -208,6 +222,7 @@ impl Node {
 		} else {
 			if !self.node_type.contains('R')
 			{
+				println!("not rendez but end");
 				let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
 				{
 					let mut locked_stream = stream_arc.lock().await;
@@ -215,13 +230,17 @@ impl Node {
 					locked_stream.write_all(&response).await?;
 				}
 			} else {
-				if circuit_id != link.link_circ_id && self.service_table.lock().await.contains_key(&link.circ_id.clone()){
+				println!("am rendezvous");
+				if circuit_id != link.link_circ_id && self.service_table.lock().await.contains_key(&link.link_circ_id.clone()){
+					println!("have link and not twins");
 					let circuits_exist = {
 						let circuits = self.circuits.lock().await;
 						circuits.contains_key(&(circuit_id, connection_id)) && circuits.contains_key(&self.service_table.lock().await.get(&link.link_circ_id).unwrap())
 					};
 					if !circuits_exist {
-						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0));
+						println!("circuit no exists");
+						self.debug_node_state().await;
+						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
 						{
 							let mut locked_stream = stream_arc.lock().await;
 							let response = serialize_message(&response);
@@ -229,13 +248,13 @@ impl Node {
 						}
 					}
 					else {
+						println!("circuit exists");
 						{
 							let mut circuits = self.circuits.lock().await;
 							*circuits.get_mut(&(circuit_id, connection_id)).unwrap() = Some(self.service_table.lock().await.get(&link.link_circ_id).unwrap().clone());
 							*circuits.get_mut(&self.service_table.lock().await.get(&link.link_circ_id).unwrap()).unwrap() = Some((circuit_id, connection_id));
 						}
-						
-						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
+						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0));
 						{
 							let mut locked_stream = stream_arc.lock().await;
 							let response = serialize_message(&response);
@@ -244,6 +263,8 @@ impl Node {
 					}
 				}
 				else {
+					println!("not link or are twins");
+					self.debug_node_state().await;
 					let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
 					{
 						let mut locked_stream = stream_arc.lock().await;
@@ -314,10 +335,13 @@ impl Node {
 		Ok(())
 	}
 	
-	async fn service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: ServiceReportMessage) -> Result<(), Error> {
+	async fn ok_service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: OkServiceReportMessage) -> Result<(), Error> {
 		let circuit_id = report.circ_id;
 		let end_node = {
+			self.debug_node_state().await;
 			let circuits = self.circuits.lock().await;
+			println!("we have: con {} circ {}", connection_id, circuit_id);
+			println!("we got: {:?}", circuits.get(&(circuit_id, connection_id)));
 			circuits.contains_key(&(circuit_id, connection_id)) &&
 				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
 		};
@@ -326,19 +350,24 @@ impl Node {
 				let circuits = self.circuits.lock().await;
 				circuits.get(&(circuit_id, connection_id)).copied().flatten()
 			} {
-				println!("Forwarding ExtendCircuit to next node");
+				println!("Forwarding OkReport to next node");
 				
 				let forward_circuit_id = next_conn.0;
 				let forward_connection_id = next_conn.1;
 				let mut next_stream = {
 					let connections = self.connections.lock().await;
 					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					println!("next address {:?}", address);
 					TcpStream::connect(&address).await?
 				};
 				{
-					next_stream.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id,forward_circuit_id,report.service_id, report.address, report.message,report.username))
+					next_stream.write_all(&serialize_message(&Messages::OkServiceReport(OkServiceReportMessage::new(report.status,report.rendezvous_id, forward_circuit_id, report.message, report.service_id))
 					)).await.expect("couldnt write");
 				}
+			}
+			else {
+				println!("last node but not service?");
+				println!("circuit {:?}", self.circuits.lock().await.get(&(circuit_id, connection_id)).copied());
 			}
 		}
 		else
@@ -357,6 +386,81 @@ impl Node {
 					let mut send = {
 						let connections = self.connections.lock().await;
 						let address = connections.get(&target_conn).unwrap().stream_address.clone();
+						println!("address {address} is this with port?");
+						TcpStream::connect(&address).await?
+					};
+					println!("gonna lock");
+					{
+						println!("ip {:?}", send.peer_addr());
+						println!("sending to client");
+						send.write_all(&serialize_message(&Messages::OkServiceReport(OkServiceReportMessage::new(report.status,report.rendezvous_id, target_circ, report.message, report.service_id))).as_slice()).await?;
+					}
+				}
+			}
+			else {
+				println!("last node but not service, sending back");
+				let response = NotAMessage; // or proper failure message
+				{
+					let mut locked_stream = stream_arc.lock().await;
+					locked_stream.write_all(&serialize_message(&response)).await?;
+				}
+			}
+		}
+		Ok(())
+	}
+	
+	async fn service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: ServiceReportMessage) -> Result<(), Error> {
+		let circuit_id = report.circ_id;
+		let end_node = {
+			self.debug_node_state().await;
+			let circuits = self.circuits.lock().await;
+			println!("we have: con {} circ {}", connection_id, circuit_id);
+			println!("we got: {:?}", circuits.get(&(circuit_id, connection_id)));
+			circuits.contains_key(&(circuit_id, connection_id)) &&
+				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if !end_node {
+			if let Some(next_conn) = {
+				let circuits = self.circuits.lock().await;
+				circuits.get(&(circuit_id, connection_id)).copied().flatten()
+			} {
+				println!("Forwarding Report to next node");
+				
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let mut next_stream = {
+					let connections = self.connections.lock().await;
+					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+					println!("next address {:?}", address);
+					TcpStream::connect(&address).await?
+				};
+				{
+					next_stream.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id,forward_circuit_id,report.service_id, report.address, report.message,report.username))
+					)).await.expect("couldnt write");
+				}
+			}
+			else {
+				println!("last node but not service?");
+				println!("circuit {:?}", self.circuits.lock().await.get(&(circuit_id, connection_id)).copied());
+			}
+		}
+		else
+		{
+			println!("am I service");
+			if self.node_type.contains('S')
+			{
+				println!("yes I am");
+				if self.service_table.lock().await.contains_key(&report.service_id) {
+					println!("I have the service");
+					let (target_circ, target_conn) = {
+						let table = self.service_table.lock().await;
+						*table.get(&report.service_id).unwrap()
+					};
+					println!("got id's");
+					let mut send = {
+						let connections = self.connections.lock().await;
+						let address = connections.get(&target_conn).unwrap().stream_address.clone();
+						println!("address {address} is this with port?");
 						TcpStream::connect(&address).await?
 					};
 					println!("gonna lock");
@@ -544,7 +648,7 @@ impl Node {
 				let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
 				TcpStream::connect(&address).await.expect("failed to connect")
 			};
-			let forward_connection_ip = next_stream.peer_addr().unwrap().to_string();
+			let forward_connection_ip = next_stream.peer_addr().unwrap().ip().to_string();
 			{
 				{
 					next_stream.write_all(&serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(forward_circuit_id)))).await.expect("couldnt write");
@@ -593,14 +697,16 @@ impl Node {
 	//extends a circuit by its identifiers
 	async fn extend_circuit(self: &Arc<Self>, connection_id: &usize, stream_arc: &Arc<Mutex<TcpStream>>, extend: ExtendCircuitMessage) {
 		let circuit_id = extend.circ_id;
-		let address = extend.address;
+		let address:SocketAddr = extend.address.parse().expect("failed to parse address");
 		
 		let circuit_exists = {
 			let circuits = self.circuits.lock().await;
 			circuits.contains_key(&(circuit_id, *connection_id))
 		};
+		println!("extend_circuit: checking CircuitID {circuit_id}, ConnectionID {connection_id}, exists? {circuit_exists}");
 		if !circuit_exists {
 			println!("circuit not found");
+			self.debug_node_state().await;
 			{
 				let mut locked_stream = stream_arc.lock().await;
 				locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(0, Vec::new(), Vec::new())))).await.expect("couldnt write");
@@ -614,16 +720,16 @@ impl Node {
 		if can_extend {
 			println!("trying to extend circuit");
 			let new_circuit_id = self.get_circuit_id().await;
-			let already_known = self.addresses.lock().await.contains_key(&address);
-			let address_id = if already_known {
-				self.addresses.lock().await.get(&address).unwrap().clone()
-			} else {
-				let new_id_address = self.get_stream_id().await;
-				self.addresses.lock().await.insert(address.clone(), new_id_address.clone());
-				new_id_address
+			let have_ip = {
+				let addresses = self.addresses.lock().await;
+				addresses.contains_key(&address.ip().to_string())
 			};
-			
-			let mut stream2 = if already_known && self.connections.lock().await.contains_key(&address_id) {
+			let address_id = self.get_stream_id(&address.ip().to_string()).await;
+			if !have_ip
+			{
+				self.addresses.lock().await.insert(address.ip().to_string(), address_id.clone());
+			}
+			let mut stream2 = if self.connections.lock().await.contains_key(&address_id) {
 				let mut connections = self.connections.lock().await;
 				let connection = connections.get_mut(&address_id).unwrap();
 				connection.increase();
@@ -631,14 +737,16 @@ impl Node {
 				TcpStream::connect(&address).await.expect("failed to connect")
 			} else {
 				let stream = TcpStream::connect(address.clone()).await.unwrap();
-				self.connections.lock().await.insert(address_id.clone(), Connection::new(address.clone()));
+				let mut node_addr = stream.peer_addr().unwrap().clone();
+				node_addr.set_port(NODE_PORT);
+				self.connections.lock().await.insert(address_id.clone(), Connection::new(node_addr));
 				stream
 			};
 			
 			{
-				stream2.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id, public_secret: extend.public_secret, salt: extend.salt }))).await.expect("couldnt write");
+				stream2.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: new_circuit_id, is_client:false , public_secret: extend.public_secret, salt: extend.salt }))).await.expect("couldnt write");
 			}
-			let message = Self::read_message(&Arc::new(Mutex::new(stream2))).await.unwrap_or_else(|| Messages::NotAMessage);
+			let message = Self::read_message(&Arc::new(Mutex::new(stream2))).await.unwrap_or_else(|| NotAMessage);
 			println!("{:?}", message);
 			
 			if let Messages::OkCircuit(ok) = message
@@ -683,7 +791,7 @@ impl Node {
 				
 				{
 					next_stream.write_all(&serialize_message(&Messages::ExtendCircuit(
-						ExtendCircuitMessage::new(address.clone(), forward_circuit_id,extend.public_secret,extend.salt)
+						ExtendCircuitMessage::new(address.clone().to_string(), forward_circuit_id,extend.public_secret,extend.salt)
 					))).await.expect("couldnt write");
 				}
 				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
@@ -719,41 +827,70 @@ impl Node {
 	}
 	
 	//creates an id for the stream
-	async fn get_stream_id(self: &Arc<Self>) -> usize {
+	async fn get_stream_id(self: &Arc<Self>, address: &str) -> usize {
+		
 		let mut rng = StdRng::from_rng(&mut rand::rng());
-		let connection_id = loop
-		{
-			let candidate = usize::from_ne_bytes(rng.random());
-			let id_free = {
-				let connections = self.connections.lock().await;
-				connections.keys().all(|id| *id != candidate)
-			};
-			if id_free
-			{
-				break candidate;
-			}
+		let ip_exists = {
+			let addresses = self.addresses.lock().await;
+			addresses.contains_key(address)
 		};
+		let connection_id =
+			if !ip_exists {
+				loop
+				{
+					let candidate = usize::from_ne_bytes(rng.random());
+					let id_free = {
+						let connections = self.connections.lock().await;
+						connections.keys().all(|id| *id != candidate)
+					};
+					if id_free
+					{
+						break candidate;
+					}
+				}
+			}else {
+				let addresses = self.addresses.lock().await;
+				addresses.get(address).unwrap().clone()
+			};
+		println!("get_stream_id: existing address {address} -> ConnectionID {connection_id}");
 		connection_id
 	}
 	
 	//creates a circuit
 	async fn create_circuit(self: &Arc<Self>, mut connection_id: usize, stream_arc: &Arc<Mutex<TcpStream>>, circ: CreateCircuitMessage) -> Result<(), Error> {
 		let circuit_id = circ.circ_id;
+		let addr = {
+			let locked_stream = stream_arc.lock().await;
+			locked_stream.peer_addr()?
+		};
 		let ip = {
 			let locked_stream = stream_arc.lock().await;
-			locked_stream.peer_addr()?.to_string()
+			locked_stream.peer_addr()?.ip().to_string()
 		};
+		println!("create_circuit: called with CircuitID {circuit_id}, ConnectionID {connection_id}, IP {ip}");
 		if self.addresses.lock().await.contains_key(&ip) {
 			connection_id = self.addresses.lock().await.get(&ip).unwrap().clone();
+			println!("create_circuit: updated ConnectionID from addresses -> {connection_id}");
 		}
-		if self.connections.lock().await.contains_key(&circuit_id) //if stream already has a circuit just increase the count
+		if self.connections.lock().await.contains_key(&connection_id) //if stream already has a circuit just increase the count
 		{
+			println!("create_circuit: existing connection -> increment count");
 			self.connections.lock().await.get_mut(&connection_id).unwrap().increase();
 		} else
 		{
-			self.connections.lock().await.insert(connection_id, Connection::new(ip.clone()));
+			println!("create_circuit: new connection -> insert ConnectionID {connection_id}");
+			if circ.is_client
+			{
+				let mut client_addr = addr.clone();
+				client_addr.set_port(CLIENT_PORT);
+				self.connections.lock().await.insert(connection_id,Connection::new(client_addr));
+			}
+			else{
+				let mut node_addr = addr.clone();
+				node_addr.set_port(NODE_PORT);
+			self.connections.lock().await.insert(connection_id, Connection::new(node_addr.clone()));
+			}
 		}
-		
 		let private_secret = Diffie_Hellman::generate_private_secret();
 		let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
 		let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&circ.public_secret.clone()));
@@ -763,8 +900,16 @@ impl Node {
 		self.key_table.lock().await.insert((circuit_id,connection_id), BigUint::from_bytes_be(&aes_key_for.clone()));
 		
 		self.circuits.lock().await.insert((circuit_id, connection_id), None);
+		println!("create_circuit: circuit inserted ({circuit_id}, {connection_id})");
+		self.debug_node_state().await;
+		let message_for_cirt = serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1, public_secret.clone(), Vec::new())));
+		let mut hasher = Sha256::new();
+		hasher.update(message_for_cirt);
+		let digest = hasher.finalize();
+		let num_cert = RSA::encrypt_decrypt_certificate(&BigUint::from_bytes_be(&digest.to_vec()), &self.rsakey.private.clone());
+		let certificate = num_cert.to_bytes_be();
 		let mut locked_stream = stream_arc.lock().await;
-		locked_stream.write_all(&*serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1,public_secret,Vec::new())))).await?; //RSA later
+		locked_stream.write_all(&*serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1,public_secret,certificate)))).await?;
 		println!("created circuit");
 		Ok(())
 	}
@@ -808,4 +953,29 @@ impl Node {
 		}
 		None
 	}
+	async fn debug_node_state(self: &Arc<Self>) {
+		let circuits = self.circuits.lock().await;
+		let connections = self.connections.lock().await;
+		let addresses = self.addresses.lock().await;
+		let service = self.service_table.lock().await;
+		println!("--- NODE STATE ---");
+		println!("Circuits:");
+		for ((circuit_id, conn_id), next) in circuits.iter() {
+			println!("  CircuitID: {circuit_id}, ConnectionID: {conn_id}, Next: {:?}", next);
+		}
+		println!("Connections:");
+		for (conn_id, conn) in connections.iter() {
+			println!("  ConnectionID: {conn_id}, Addr: {}, Count: {}", conn.stream_address, conn.count);
+		}
+		println!("Addresses:");
+		for (addr, conn_id) in addresses.iter() {
+			println!("  Addr: {addr}, ConnectionID: {conn_id}");
+		}
+		println!("Services:");
+		for (link_id, (circuit_id, connection_id)) in service.iter() {
+			println!("  LinkID{link_id}  CircuitID: {circuit_id}, ConnectionID: {connection_id}");
+		}
+		println!("-----------------");
+	}
+	
 }
