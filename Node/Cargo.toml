@@ -8,3 +8,4 @@ helpers = {path = "../helpers"}
 tokio = {version = "1.48.0", features = ["full"]}
 rand = { version = "0.10.0-rc.8", features = ["std_rng"] }
 num-bigint = "0.4.6"
+sha2 = "0.11.0-rc.5"

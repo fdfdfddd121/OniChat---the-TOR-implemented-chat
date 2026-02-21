@@ -3,6 +3,13 @@ use num_traits::{One, Zero, FromPrimitive};
 use std::ops::{Shl, Shr};
 use rand::{Rng};
 use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
+use sha2::digest::Update;
+
+trait RSAkey {
+	fn getK(&self) -> BigUint;
+	fn getN(&self) -> BigUint;
+}
 
 #[derive(Debug, Clone)]
 pub struct PublicKey
@@ -23,6 +30,23 @@ pub struct KeyPair
 {
     pub public: PublicKey,
     pub private: PrivateKey,
+}
+
+impl RSAkey for PrivateKey {
+	fn getK(&self) -> BigUint {
+		self.d.clone()
+	}
+	fn getN(&self) -> BigUint {
+		self.n.clone()
+	}
+}
+impl RSAkey for PublicKey {
+	fn getK(&self) -> BigUint {
+		self.e.clone()
+	}
+	fn getN(&self) -> BigUint {
+		self.n.clone()
+	}
 }
 
 fn gcd(a: &BigUint, b: &BigUint) -> BigUint
@@ -98,10 +122,22 @@ pub fn generate_keypair() -> KeyPair
         private: PrivateKey { n, d },
     }
 }
+
+
 //can turn into one cause of symmetry
-pub fn encrypt_decrypt_certificate(message: &BigUint, public_key: &PublicKey) -> BigUint
+pub fn encrypt_decrypt_certificate<Key: RSAkey>(message: &BigUint, key: &Key) -> BigUint
 {
-    mod_pow(message.clone(), public_key.e.clone(), &public_key.n)
+    mod_pow(message.clone(), key.getK(), &key.getN())
+}
+
+pub fn verify_certificate(message: &Vec<u8>, key: PublicKey, certificate: &BigUint) -> bool
+{
+	let raw_cert = encrypt_decrypt_certificate(certificate, &key);
+	let byte_cert = raw_cert.to_bytes_be();
+	let mut hasher = Sha256::new();
+	sha2::Digest::update(&mut hasher, message);
+	let digest = hasher.finalize().as_slice().to_vec();
+	byte_cert == digest
 }
 
 fn random_biguint(bits: usize) -> BigUint
@@ -170,7 +206,7 @@ fn is_probable_prime(n: &BigUint, k: u32) -> bool
     true
 }
 
-pub fn generate_random_prime(bits: usize) -> BigUint
+ fn generate_random_prime(bits: usize) -> BigUint
 {
     loop
     {

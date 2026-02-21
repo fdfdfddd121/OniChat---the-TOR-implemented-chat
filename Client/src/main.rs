@@ -1,10 +1,12 @@
 mod client;
+
+use std::sync::Arc;
 use client::Client;
 //runs the client
 #[tokio::main]
 async fn main() {
-    let mut client = Client::new();
-    if let Err(e) = client.start().await {
+    let client = Client::new();
+    if let Err(e) = Arc::new(client).start().await {
         eprintln!("Error: {:?}", e);
     }
 }
