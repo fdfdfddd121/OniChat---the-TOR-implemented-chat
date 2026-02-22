@@ -149,5 +149,10 @@ impl Database {
 		}
 		Ok(nodes)
 	}
-	
+	pub fn update_user_details(&self, old_username: &str, new_username: &str, password: &str, salt: &str) -> rusqlite::Result<bool> {
+		let connection = self.connection.get().unwrap();
+		let mut stmt = connection.prepare("UPDATE USERS SET USERNAME = ?1, PASSWORD = ?2, SALT = ?3 WHERE USERNAME = ?4")?;
+		stmt.execute(params![new_username, password, salt, old_username])?;
+		Ok(true)
+	}
 }

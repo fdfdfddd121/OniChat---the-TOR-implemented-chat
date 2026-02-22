@@ -259,6 +259,71 @@ impl Server {
 
 				conn.write_all(&serialize_message(&response)).await?;
 			}
+			else if let Messages::ChangeDetailsReq(req) = message {
+				println!("AAAAAAAAAAAAAAAAAAAAAAAAAA 7:");
+				let token = req.token;
+				let new_username = req.new_username;
+				let new_password = req.new_password;
+
+				let mut sessions = self.sessions.lock().await;
+
+				println!("AAAAAAAAAAAAAAAAAAAAAAAAAA 4:");
+				let session = match sessions.get_mut(&token) {
+					Some(s) => {
+						if s.is_expired() {
+							println!("AAAAAAAAAAAAAAAAAAAAAAAAAA 6:");
+							let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new("session expired".to_string()));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+						s
+					}
+					None => {
+						println!("AAAAAAAAAAAAAAAAAAAAAAAAAA 7:");
+						let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new("invalid token".to_string()));
+						conn.write_all(&serialize_message(&msg)).await?;
+						return Ok(());
+					}
+				};
+				let current_username = session.username.clone();
+
+				let (hashed_hex, salt_hex) = tokio::task::spawn_blocking(move || {
+					let mut rng = rand::rng();
+					let mut salt: Vec<u8> = vec![0u8; 16];
+					rng.fill_bytes(&mut salt);
+					let mut hashable = new_password.into_bytes();
+					hashable.extend_from_slice(&salt);
+					let mut hasher = sha2::Sha256::new();
+					hasher.update(&hashable);
+					let hashed = hasher.finalize().to_vec();
+					(hex::encode(hashed), hex::encode(salt))
+				}).await.unwrap();
+
+
+				let database = self.database.clone();
+				let new_username_clone = new_username.clone();
+				let update_result = tokio::task::spawn_blocking(move || {
+					database.update_user_details(&current_username, &new_username_clone, &hashed_hex, &salt_hex)
+				})
+					.await
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))? // JoinError -> io::Error
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?; // rusqlite::Error -> io::Error
+
+				if update_result {
+					session.username = new_username.clone();
+					println!("Sending ChangeDetailsOk...");
+
+
+					let message = Messages::ChangeDetailsOk(ChangeDetailsOkMessage::new (1));
+					let serialized_message = serialize_message(&message);
+					conn.write_all(&serialized_message).await?;
+				}
+				else {
+					let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new("failed to update details".to_string()));
+					println!("AAAAAAAAAAAAAAAAAAAAAAAAAA3:");
+					conn.write_all(&serialize_message(&msg)).await?;
+				}
+			}
 			else
 			{
 				println!("{:?}", &buffer[..size]);
