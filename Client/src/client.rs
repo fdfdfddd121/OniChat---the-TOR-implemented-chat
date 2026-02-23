@@ -309,25 +309,6 @@ impl Client {
 					{
 						println!("Details updated successfully");
 					}
-
-
-					// println!("AAAAAAAAAAAAAAAAAAAAAAAAAA:");
-					// let serialized = serialize_message(&message);
-					//
-					// let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
-					// stream.write_all(&serialized).await?;
-					// let message: Messages = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-					//
-					// // קורא את התגובה
-					//
-					// if let Messages::ChangeDetailsOk(msg) = message
-					// {
-					// 	println!("Details updated successfully");
-					// } else if let Messages::ChangeDetailsDeny(msg) = message {
-					// 	println!("Failed to update details: {}", msg.error);
-					// } else {
-					// 	println!("Unexpected response from server");
-					// }
 				}
 	            
                 EXIT_OPTION => {

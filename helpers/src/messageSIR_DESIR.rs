@@ -474,6 +474,20 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				ChangeDetailsReqMessage::new(token, username, password)
 			)
 		},
+		message_codes::CHANGE_DETAILS_OK => {
+			let status = message[1];
+			Messages::ChangeDetailsOk(
+				ChangeDetailsOkMessage::new(status)
+			)
+		},
+
+		message_codes::CHANGE_DETAILS_DENY => {
+			let error_msg = String::from_utf8(message[1..].to_vec())
+				.unwrap_or_default();
+			Messages::ChangeDetailsDeny(
+				ChangeDetailsDenyMessage::new(error_msg)
+			)
+		},
 		_ => {
 			Messages::NotAMessage
 		}
