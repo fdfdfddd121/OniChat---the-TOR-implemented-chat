@@ -20,6 +20,10 @@ pub mod message_codes
 	pub const OK_EXTEND_CIRCUIT: u8 = 15;
 	pub const DELETE_CIRCUIT: u8 = 16;
 	pub const OK_DELETE_CIRCUIT: u8 = 17;
+
+	pub const CHANGE_DETAILS_REQ: u8 = 18;
+	pub const CHANGE_DETAILS_OK: u8 = 19;
+	pub const CHANGE_DETAILS_DENY: u8 = 20;
 }
 
 #[derive(Debug)]
@@ -42,8 +46,48 @@ pub enum Messages
 	ExtendCircuit(ExtendCircuitMessage),
 	OkExtendCircuit(OkExtendCircuitMessage),
 	DeleteCircuit(DeleteCircuitMessage),
-	OkDeleteCircuit(OkDeleteCircuitMessage)
+	OkDeleteCircuit(OkDeleteCircuitMessage),
+	ChangeDetailsReq(ChangeDetailsReqMessage),
+	ChangeDetailsOk(ChangeDetailsOkMessage),
+	ChangeDetailsDeny(ChangeDetailsDenyMessage),
 }
+
+
+#[derive(Debug)]
+pub struct ChangeDetailsReqMessage {
+	pub token: String,
+	pub new_username: String,
+	pub new_password: String,
+}
+
+impl ChangeDetailsReqMessage {
+	pub fn new(token: String, new_username: String, new_password: String) -> Self {
+		Self { token, new_username, new_password }
+	}
+}
+
+#[derive(Debug)]
+pub struct ChangeDetailsOkMessage {
+	pub status: u8,
+}
+
+impl ChangeDetailsOkMessage {
+	pub fn new(status: u8) -> Self {
+		Self { status }
+	}
+}
+
+#[derive(Debug)]
+pub struct ChangeDetailsDenyMessage {
+	pub error: String,
+}
+
+impl ChangeDetailsDenyMessage {
+	pub fn new(error: String) -> Self {
+		Self { error }
+	}
+}
+
 #[derive(Clone, Debug)]
 pub struct Node{
 	pub address: String,
@@ -419,6 +463,31 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let status = message[1];
 			Messages::OkDeleteCircuit(OkDeleteCircuitMessage::new(status))
 		}
+		message_codes::CHANGE_DETAILS_REQ => {
+			let fields = pop_with_usize_len(&message[1..], 3);
+
+			let token = String::from_utf8(fields[0].clone()).unwrap_or_default();
+			let username = String::from_utf8(fields[1].clone()).unwrap_or_default();
+			let password = String::from_utf8(fields[2].clone()).unwrap_or_default();
+
+			Messages::ChangeDetailsReq(
+				ChangeDetailsReqMessage::new(token, username, password)
+			)
+		},
+		message_codes::CHANGE_DETAILS_OK => {
+			let status = message[1];
+			Messages::ChangeDetailsOk(
+				ChangeDetailsOkMessage::new(status)
+			)
+		},
+
+		message_codes::CHANGE_DETAILS_DENY => {
+			let error_msg = String::from_utf8(message[1..].to_vec())
+				.unwrap_or_default();
+			Messages::ChangeDetailsDeny(
+				ChangeDetailsDenyMessage::new(error_msg)
+			)
+		},
 		_ => {
 			Messages::NotAMessage
 		}
@@ -502,6 +571,15 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::OkDeleteCircuit(_) => {
 			message_codes::OK_DELETE_CIRCUIT
 		},
+		Messages::ChangeDetailsReq(_) => {
+			message_codes::CHANGE_DETAILS_REQ
+		},
+		Messages::ChangeDetailsOk(_) => {
+			message_codes::CHANGE_DETAILS_OK
+		},
+		Messages::ChangeDetailsDeny(_) => {
+			message_codes::CHANGE_DETAILS_DENY
+		},
 		Messages::NotAMessage => {
 			message_codes::TYPE_ERROR
 		}
@@ -567,10 +645,25 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::DeleteCircuit(message_spec) => {
 			serialized.append(message_spec.circ_id.to_be_bytes().to_vec().as_mut());
-		}
+		},
 		Messages::OkDeleteCircuit(message_spec) => {
 			serialized.push(message_spec.status);
-		}
+		},
+		Messages::ChangeDetailsReq(message_spec) => {
+			push_with_custom_len(&mut serialized, &[
+				message_spec.token.as_ref(),
+				message_spec.new_username.as_ref(),
+				message_spec.new_password.as_ref(),
+			]);
+		},
+
+		Messages::ChangeDetailsOk(message_spec) => {
+			serialized.push(message_spec.status);
+		},
+
+		Messages::ChangeDetailsDeny(message_spec) => {
+			serialized.extend_from_slice(message_spec.error.as_bytes());
+		},
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();
 	serialized.splice(0..0, size.iter().cloned());

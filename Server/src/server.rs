@@ -107,7 +107,7 @@ impl Server {
 
 
 						let database = self.database.clone();
-						let session = Session::new(token.clone(), username.clone(), 1 * 60);
+						let session = Session::new(token.clone(), username.clone(), 10 * 60);
 						self.sessions.lock().await.insert(token.clone(), session);
 						database.set_token(&username, &token);
 						let message = Messages::LoginOk(LoginOkMassage { token: token.clone() });
@@ -135,7 +135,8 @@ impl Server {
 				let password_confirmation = signup.password_confirmation;
 				println!("try signup with: {username} {password} {password_confirmation}");
 				let mut res = String::new();
-				if self.validate_signup(&username, &password, &password_confirmation, &mut res) {
+				if self.validate_signup(&username, &password, &password_confirmation, &mut res)
+				{
 					let database = self.database.clone();
 					let username_borrow = username.clone();
 					let check =
@@ -258,6 +259,111 @@ impl Server {
 				let response = Messages::NodesList(NodesListMessage::new(addresses));
 
 				conn.write_all(&serialize_message(&response)).await?;
+			}
+
+
+			else if let Messages::ChangeDetailsReq(req) = message {
+				let token = req.token;
+				let new_username = req.new_username;
+				let new_password = req.new_password;
+
+				let current_username = {
+					let mut sessions = self.sessions.lock().await;
+
+					let session = match sessions.get_mut(&token) {
+						Some(s) => {
+							if s.is_expired() {
+								let msg = Messages::ChangeDetailsDeny(
+									ChangeDetailsDenyMessage::new("session expired".to_string())
+								);
+								conn.write_all(&serialize_message(&msg)).await?;
+								return Ok(());
+							}
+							s
+						}
+						None => {
+							let msg = Messages::ChangeDetailsDeny(
+								ChangeDetailsDenyMessage::new("invalid token".to_string())
+							);
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+					};
+					session.refresh();
+					session.username.clone()
+				};
+				let mut res = String::new();
+				if self.validate_signup(&new_username, &new_password, &new_password, &mut res)
+				{
+					let database = self.database.clone();
+
+					if(new_username != current_username)
+					{
+						let db_clone = database.clone();
+						let username_clone = new_username.clone();
+						let check =
+							tokio::task::spawn_blocking(move || db_clone.does_user_exist(&username_clone))
+								.await
+								.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
+								.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+						println!("user already exists: {:?}", check);
+						if check
+						{
+							let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new("user already exists".to_string()));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+
+
+					}
+
+					let (hashed_hex, salt_hex) = tokio::task::spawn_blocking(move || {
+						let mut rng = rand::rng();
+						let mut salt: Vec<u8> = vec![0u8; 16];
+						rng.fill_bytes(&mut salt);
+						let mut hashable = new_password.into_bytes();
+						hashable.extend_from_slice(&salt);
+						let mut hasher = sha2::Sha256::new();
+						hasher.update(&hashable);
+						let hashed = hasher.finalize().to_vec();
+						(hex::encode(hashed), hex::encode(salt))
+					}).await.unwrap();
+
+
+					let db_clone = database.clone();
+					let current_username_clone = current_username.clone();
+					let new_username_clone = new_username.clone();
+					let hashed_hex_clone = hashed_hex.clone();
+					let salt_hex_clone = salt_hex.clone();
+					let update_result = tokio::task::spawn_blocking(move || {
+						db_clone.update_user_details(&current_username_clone, &new_username_clone, &hashed_hex_clone, &salt_hex_clone)
+					})
+						.await
+						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))? // JoinError -> io::Error
+						.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?; // rusqlite::Error -> io::Error
+
+					if update_result
+					{
+						let mut sessions = self.sessions.lock().await;
+						if let Some(session) = sessions.get_mut(&token) {
+							session.username = new_username.clone();
+						}
+
+						println!("Sending ChangeDetailsOk...");
+						let message = Messages::ChangeDetailsOk(ChangeDetailsOkMessage::new(1));
+						conn.write_all(&serialize_message(&message)).await?;
+					}
+					else {
+						let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new("failed to update details".to_string()));
+						println!("AAAAAAAAAAAAAAAAAAAAAAAAAA3:");
+						conn.write_all(&serialize_message(&msg)).await?;
+					}
+				}
+				else
+				{
+					let msg = Messages::ChangeDetailsDeny(ChangeDetailsDenyMessage::new(res.to_string()));
+					conn.write_all(&serialize_message(&msg)).await?;
+				}
 			}
 			else
 			{

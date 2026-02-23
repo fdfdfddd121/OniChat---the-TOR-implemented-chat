@@ -20,8 +20,9 @@ const SIGNUP_OPTION: u8 = GET_NODES_OPTION - 1;
 const GET_NODES_OPTION: u8 = CREATE_CIRCUIT_OPTION - 1;
 const CREATE_CIRCUIT_OPTION: u8 = EXTEND_CIRCUIT_OPTION - 1;
 const EXTEND_CIRCUIT_OPTION: u8 = DELETE_CIRCUIT_OPTION - 1;
-const DELETE_CIRCUIT_OPTION: u8 = EXIT_OPTION - 1;
-const EXIT_OPTION: u8 = 7;
+const DELETE_CIRCUIT_OPTION: u8 = CHANGE_DETAILS_OPTION - 1;
+const CHANGE_DETAILS_OPTION: u8 = EXIT_OPTION - 1;
+const EXIT_OPTION: u8 = 8;
 
 impl Client {
 
@@ -41,7 +42,8 @@ impl Client {
 	        println!("4. Create Circuit");
 	        println!("5. Extend Circuit");
 	        println!("6. Delete Circuit");
-            println!("7. Exit");
+			println!("7. Change User Details");
+            println!("8. Exit");
             println!("Enter your choice:");
 
             let mut choice = String::new();
@@ -278,6 +280,36 @@ impl Client {
 			            println!("no circuit to delete")
 		            }
 	            }
+				CHANGE_DETAILS_OPTION => {
+					println!("Enter new username:");
+					let mut username = String::new();
+					std::io::stdin().read_line(&mut username).expect("failed to read");
+					let username = username.trim().to_string();
+
+					println!("Enter new password:");
+					let mut password = String::new();
+					std::io::stdin().read_line(&mut password).expect("failed to read");
+					let password = password.trim().to_string();
+
+					let message = Messages::ChangeDetailsReq(
+						ChangeDetailsReqMessage::new(
+							self.token.clone(),
+							username,
+							password,
+						)
+					);
+
+					let messag = serialize_message(&message);
+
+					let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
+					stream.write_all(&messag).await?;
+
+					let message  = Client::read_from_stream(&mut stream).await.try_into().unwrap();
+					if let Messages::ChangeDetailsOk(list) = message
+					{
+						println!("Details updated successfully");
+					}
+				}
 	            
                 EXIT_OPTION => {
                     println!("Bye!");
@@ -384,6 +416,12 @@ impl Client {
 	        else if let Messages::OkDeleteCircuit(ok) = message{
 			        return Messages::OkDeleteCircuit(ok)
 	        }
+			else if let Messages::ChangeDetailsOk(ok) = message{
+				return Messages::ChangeDetailsOk(ok)
+			}
+			else if let Messages::ChangeDetailsDeny(ok) = message{
+				return Messages::ChangeDetailsDeny(ok)
+			}
             else
             {
                 println!("Something went wrong with the reading");
