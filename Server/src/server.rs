@@ -272,7 +272,7 @@ impl Server {
 					database.add_service(&address, circ_id, &username)
 				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 				let status = if check {1} else {0};
-				let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(status));
+				let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(status, 0));
 				conn.write_all(&serialize_message(&response)).await?;
 			}
 			else if let Messages::GetHiddenServices (get_hidden_services) = message{
@@ -287,14 +287,14 @@ impl Server {
 					Some(session) => {
 						if session.is_expired()
 						{
-							let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
+							let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2, 0));
 							conn.write_all(&serialize_message(&msg)).await?;
 							return Ok(());
 						}
 						session
 					}
 					None => {
-						let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
+						let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2, 0));
 						conn.write_all(&serialize_message(&msg)).await?;
 						return Ok(());
 					}
@@ -330,7 +330,7 @@ impl Server {
 				  .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("RemoveError: {e}")))?
 					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 				let status = if check {1} else {0};
-				let response = Messages::OkRemoveService(OkRemoveServiceMessage::new(status));
+				let response = Messages::OkRemoveService(OkRemoveServiceMessage::new(status, 0));
 				conn.write_all(&serialize_message(&response)).await?;
 			}
 			else

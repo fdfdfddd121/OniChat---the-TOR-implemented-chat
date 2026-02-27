@@ -1,4 +1,4 @@
-use helpers::messageSIR_DESIR::Messages::{NotAMessage, OkRemoveService};
+use helpers::messageSIR_DESIR::Messages::{NotAMessage, OkHiddenService, OkRemoveService, TorWrapper};
 use helpers::AES::KEY_BYTES;
 use helpers::RSA::KeyPair;
 use helpers::{messageSIR_DESIR::Messages::OkDeleteCircuit, messageSIR_DESIR::*, Diffie_Hellman, AES, RSA};
@@ -51,7 +51,7 @@ pub struct Node{
 	address: String,
 	rsakey: KeyPair,
 	circuits: Mutex<HashMap<(usize,usize),Option<(usize,usize)>>>, //from: circuit id, connection id, to: circuit id, connection id
-	key_table: Mutex<HashMap<(usize,usize),BigUint>>,
+	key_table: Mutex<HashMap<(usize,usize),Vec<u8>>>,
 	connections: Mutex<HashMap<usize, Connection>>, //connection id, connection
 	addresses: Mutex<HashMap<String,usize>>,
 	service_table: Mutex<HashMap<usize,(usize,usize)>>, //reference table from circuit id to circuit, connection
@@ -137,38 +137,14 @@ impl Node {
 					println!("create circuit asked");
 					self.create_circuit(connection_id, &stream_arc, circ).await?;
 				}
-				Messages::ExtendCircuit(extend) => {
-					println!("extend circuit asked");
-					self.extend_circuit(&connection_id, &stream_arc, extend).await;
-				}
 				Messages::DeleteCircuit(delete) => {
 					println!("delete circuit asked");
 					self.delete_circuit(&connection_id, &connection_ip, &stream_arc, delete).await;
 					break;
 				}
-				Messages::AddHiddenService(add) => {
-					println!("add hidden service");
-					self.add_service(connection_id, &stream_arc, add).await?;
-				}
-				Messages::RemoveHiddenService(remove) => {
-					println!("remove hidden service");
-					self.delete_service(&stream_arc, connection_id, remove).await?;
-				}
-				Messages::ServiceReport(report) => {
-					println!("service report asked");
-					self.service_report(&stream_arc, connection_id, report).await?;
-				}
-				Messages::OkServiceReport(ok) => {
-					println!("ok report asked");
-					self.ok_service_report(&stream_arc, connection_id, ok).await?;
-				}
-				Messages::MakeRendezvous(make) => {
-					println!("make rendezvous asked");
-					self.make_rendezvous(&stream_arc, connection_id, make).await?;
-				}
-				Messages::LinkRendezvous(link) => {
-					println!("link rendezvous asked");
-					self.link_rendezvous(&stream_arc, connection_id, link).await?;
+				TorWrapper(tor) => {
+					println!("tor wrapper asked");
+					self.handle_tor(&stream_arc, connection_id, tor).await?;
 				}
 				_ => {
 					let respond = NotAMessage;
@@ -183,437 +159,376 @@ impl Node {
 		Ok(())
 	}
 	
-	async fn link_rendezvous(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, link: LinkRendezvousMessage) -> Result<(), Error> {
-		let circuit_id = link.circ_id;
-		let end_node = {
-			let circuits = self.circuits.lock().await;
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+	async fn handle_tor(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, tor: TorWrapperMessage) -> Result<(),Error> {
+		
+		let maybe_key = {
+			self.key_table.lock().await
+			    .get(&(tor.circ_id, connection_id))
+			    .cloned()
 		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding LinkRendezvous to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					TcpStream::connect(&address).await?
-				};
-				let orig_stream = Arc::clone(&stream_arc);
-				
-				{
-					next_stream.write_all(&serialize_message(&Messages::LinkRendezvous(LinkRendezvousMessage::new(forward_circuit_id, link.link_circ_id))
-					)).await.expect("couldnt write");
-				}
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				
-				{
-					// respond to original client
-					let mut locked_orig = orig_stream.lock().await;
-					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
-				}
+		
+		let message: Messages = if let Messages::EncryptedPacket(encrypted) = *tor.message {
+			if let Some(key) = maybe_key {
+				let decrypted = AES::auth_decrypt(
+					&key,
+					&encrypted.nonce,
+					encrypted.data.as_ref(),
+					&Vec::new(),
+					&encrypted.tag,
+				);
+				deserialize_message(decrypted)
+			} else {
+				// No key for this direction just forward it
+				Messages::EncryptedPacket(encrypted)
 			}
 		} else {
-			if !self.node_type.contains('R')
-			{
-				println!("not rendez but end");
-				let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
-				{
-					let mut locked_stream = stream_arc.lock().await;
-					let response = serialize_message(&response);
-					locked_stream.write_all(&response).await?;
+			*tor.message
+		};
+		
+		let circuit_end = {
+			let circuits = self.circuits.lock().await;
+			circuits.get(&(tor.circ_id, connection_id)).unwrap().is_none()
+		};
+		
+		match message {
+			Messages::CreateCircuit(circ) => {
+				println!("create circuit asked");
+				self.create_circuit(connection_id, &stream_arc, circ).await?;
+			}
+			Messages::ExtendCircuit(extend) => {
+				println!("extend circuit asked");
+				self.extend_circuit(&connection_id, tor.circ_id, extend).await;
+			}
+			Messages::AddHiddenService(add) => {
+				println!("add hidden service");
+				self.add_service(connection_id, tor.circ_id, add).await?;
+			}
+			Messages::RemoveHiddenService(remove) => {
+				println!("remove hidden service");
+				self.delete_service(connection_id, tor.circ_id, remove).await?;
+			}
+			Messages::ServiceReport(report) => {
+				if circuit_end {
+					println!("service report asked");
+					self.service_report(connection_id, report).await?;
 				}
-			} else {
-				println!("am rendezvous");
-				if circuit_id != link.link_circ_id && self.service_table.lock().await.contains_key(&link.link_circ_id.clone()){
-					println!("have link and not twins");
-					let circuits_exist = {
-						let circuits = self.circuits.lock().await;
-						circuits.contains_key(&(circuit_id, connection_id)) && circuits.contains_key(&self.service_table.lock().await.get(&link.link_circ_id).unwrap())
-					};
-					if !circuits_exist {
-						println!("circuit no exists");
-						self.debug_node_state().await;
-						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
-						{
-							let mut locked_stream = stream_arc.lock().await;
-							let response = serialize_message(&response);
-							locked_stream.write_all(&response).await?;
-						}
-					}
-					else {
-						println!("circuit exists");
-						{
-							let mut circuits = self.circuits.lock().await;
-							*circuits.get_mut(&(circuit_id, connection_id)).unwrap() = Some(self.service_table.lock().await.get(&link.link_circ_id).unwrap().clone());
-							*circuits.get_mut(&self.service_table.lock().await.get(&link.link_circ_id).unwrap()).unwrap() = Some((circuit_id, connection_id));
-						}
-						let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0));
-						{
-							let mut locked_stream = stream_arc.lock().await;
-							let response = serialize_message(&response);
-							locked_stream.write_all(&response).await?;
-						}
+				else {
+					println!("propagate report asked");
+					self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::ServiceReport(report)))).await?;
+				}
+			}
+			Messages::OkServiceReport(ok) => {
+				if circuit_end {
+					println!("ok report asked");
+					self.ok_service_report(connection_id, ok).await?;
+				}
+				else{
+					println!("propagate report asked");
+					self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::OkServiceReport(ok)))).await?;
+				}
+			}
+			Messages::MakeRendezvous(make) => {
+				println!("make rendezvous asked");
+				self.make_rendezvous(connection_id, tor.circ_id, make).await?;
+			}
+			Messages::LinkRendezvous(link) => {
+				println!("link rendezvous asked");
+				self.link_rendezvous(connection_id, tor.circ_id, link).await?;
+			}
+			TorWrapper(tor) => {
+				println!("tor wrapper asked");
+				self.tor_wrapper(connection_id, tor).await?;
+			}
+			Messages::OkExtendCircuit(ok) => {
+					println!("extend circuit asked");
+					self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::OkExtendCircuit(ok)))).await?;
+			}
+			OkHiddenService(ok) => {
+				println!("ok hidden service");
+				self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(OkHiddenService(ok)))).await?;
+			}
+			OkRemoveService(remove) => {
+				println!("ok remove service");
+				self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(OkRemoveService(remove)))).await?;
+			}
+			Messages::OkRendezvous(ren) => {
+				println!("ok rendezvous asked");
+				self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::OkRendezvous(ren)))).await?;
+			}
+			Messages::OkLinkRendezvous(link) => {
+				println!("ok link rendezvous asked");
+				self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::OkLinkRendezvous(link)))).await?;
+			}
+			Messages::EncryptedPacket(encrypted) => {
+				println!("encrypted packet asked");
+				self.tor_wrapper(connection_id, TorWrapperMessage::new(tor.circ_id, Box::from(Messages::EncryptedPacket(encrypted)))).await?;
+			}
+			_ => {
+				println!("junk asked");
+				let respond = NotAMessage;
+				let mut locked_stream = stream_arc.lock().await;
+				locked_stream.write_all(&*serialize_message(&respond)).await?;
+				drop(locked_stream);
+			}
+		}
+		Ok(())
+	}
+	
+	async fn tor_wrapper(self: &Arc<Self>, connection_id: usize, mut tor: TorWrapperMessage) -> Result<(),Error>
+	{
+		let circuit_id = tor.circ_id;
+		let circuit_end = {
+			let circuits = self.circuits.lock().await;
+			circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+		};
+		if circuit_end {
+			{
+				println!("cant send incomplete route");
+			}
+		} else {
+			println!("propagating message asked");
+			if let Some(next_conn) = self.get_next_con(&connection_id, &circuit_id).await
+			{
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let mut next_stream = self.get_next_stream(&forward_connection_id).await;
+
+				tor.circ_id = forward_circuit_id;
+				{
+					next_stream.write_all(&serialize_message(&TorWrapper(tor))).await.expect("couldnt write");
+				}
+			}
+		}
+		Ok(())
+	}
+	
+	async fn link_rendezvous(self: &Arc<Self>, connection_id: usize, circuit_id: usize ,link: LinkRendezvousMessage) -> Result<(), Error> {
+		let circ_id = link.circ_id;
+		if !self.node_type.contains('R')
+		{
+			println!("not rendezvous but end");
+			let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0, circ_id));
+			{
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(response))));
+				locked_stream.write_all(&response).await?;
+			}
+		} else {
+			println!("am rendezvous");
+			if circuit_id != link.link_circ_id && self.service_table.lock().await.contains_key(&link.link_circ_id.clone()){
+				println!("have link and not twins");
+				let circuits_exist = {
+					let circuits = self.circuits.lock().await;
+					circuits.contains_key(&(circuit_id, connection_id)) && circuits.contains_key(&self.service_table.lock().await.get(&link.link_circ_id).unwrap())
+				};
+				if !circuits_exist {
+					println!("circuit no exists");
+					self.debug_node_state().await;
+					let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(0, circ_id));
+					{
+						let mut locked_stream = self.get_next_stream(&connection_id).await;
+						let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(response))));
+						locked_stream.write_all(&response).await?;
 					}
 				}
 				else {
-					println!("not link or are twins");
-					self.debug_node_state().await;
-					let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1));
+					println!("circuit exists");
 					{
-						let mut locked_stream = stream_arc.lock().await;
-						let response = serialize_message(&response);
+						let mut circuits = self.circuits.lock().await;
+						*circuits.get_mut(&(circuit_id, connection_id)).unwrap() = Some(self.service_table.lock().await.get(&link.link_circ_id).unwrap().clone());
+						*circuits.get_mut(&self.service_table.lock().await.get(&link.link_circ_id).unwrap()).unwrap() = Some((circuit_id, connection_id));
+					}
+					let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(1, circ_id));
+					{
+						let mut locked_stream = self.get_next_stream(&connection_id).await;
+						let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(response))));
 						locked_stream.write_all(&response).await?;
 					}
 				}
 			}
+			else {
+				println!("not link or are twins");
+				self.debug_node_state().await;
+				let response = Messages::OkLinkRendezvous(OkLinkRendezvousMessage::new(2, circ_id));
+				{
+					let mut locked_stream = self.get_next_stream(&connection_id).await;
+					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(response))));
+					locked_stream.write_all(&response).await?;
+				}
+			}
 		}
 		Ok(())
 	}
 	
-	async fn make_rendezvous(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, make: MakeRendezvousMessage) -> Result<(), Error> {
-		let circuit_id = make.circ_id;
-		let end_node = {
-			let circuits = self.circuits.lock().await;
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
-		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding MakeRendezvous to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					TcpStream::connect(&address).await?
-				};
-				let orig_stream = Arc::clone(&stream_arc);
-				
-				{
-					next_stream.write_all(&serialize_message(&Messages::MakeRendezvous(MakeRendezvousMessage::new(forward_circuit_id))
-					)).await.expect("couldnt write");
-				}
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				
-				{
-					// respond to original client
-					let mut locked_orig = orig_stream.lock().await;
-					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
-				}
+	async fn make_rendezvous(self: &Arc<Self>, connection_id: usize, circuit_id: usize ,make: MakeRendezvousMessage) -> Result<(), Error> {
+		let circ_id = make.circ_id;
+		if !self.node_type.contains('R')
+		{
+			let response = Messages::OkRendezvous(OkRendezvousMessage::new(0, 0, circ_id));
+			{
+				let mut locked_stream =  self.get_next_stream(&connection_id).await;
+				let response = serialize_message(&response);
+				locked_stream.write_all(&response).await?;
 			}
 		} else {
-			if !self.node_type.contains('R')
+			self.service_table.lock().await.insert(circuit_id,(circuit_id, connection_id));
+			let response = Messages::OkRendezvous(OkRendezvousMessage::new(1, circuit_id, circ_id));
 			{
-				let response = Messages::OkRendezvous(OkRendezvousMessage::new(0, 0));
-				{
-					let mut locked_stream = stream_arc.lock().await;
-					let response = serialize_message(&response);
-					locked_stream.write_all(&response).await?;
-				}
-			} else {
-				self.service_table.lock().await.insert(circuit_id,(circuit_id, connection_id));
-				let response = Messages::OkRendezvous(OkRendezvousMessage::new(1, circuit_id));
-				{
-					let mut locked_stream = stream_arc.lock().await;
-					let response = serialize_message(&response);
-					locked_stream.write_all(&response).await?;
-				}
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(response))));
+				locked_stream.write_all(&response).await?;
 			}
 		}
 		Ok(())
 	}
 	
-	async fn ok_service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: OkServiceReportMessage) -> Result<(), Error> {
-		let circuit_id = report.circ_id;
-		let end_node = {
-			self.debug_node_state().await;
-			let circuits = self.circuits.lock().await;
-			println!("we have: con {} circ {}", connection_id, circuit_id);
-			println!("we got: {:?}", circuits.get(&(circuit_id, connection_id)));
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
-		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding OkReport to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					println!("next address {:?}", address);
-					TcpStream::connect(&address).await?
-				};
-				{
-					next_stream.write_all(&serialize_message(&Messages::OkServiceReport(OkServiceReportMessage::new(report.status,report.rendezvous_id, forward_circuit_id, report.message, report.service_id))
-					)).await.expect("couldnt write");
-				}
-			}
-			else {
-				println!("last node but not service?");
-				println!("circuit {:?}", self.circuits.lock().await.get(&(circuit_id, connection_id)).copied());
-			}
-		}
-		else
+	async fn ok_service_report(self: &Arc<Self>, connection_id: usize, report: OkServiceReportMessage) -> Result<(), Error> {
+		println!("am I service");
+		if self.node_type.contains('S')
 		{
-			println!("am I service");
-			if self.node_type.contains('S')
-			{
-				println!("yes I am");
-				if self.service_table.lock().await.contains_key(&report.service_id) {
-					println!("I have the service");
-					let (target_circ, target_conn) = {
-						let table = self.service_table.lock().await;
-						*table.get(&report.service_id).unwrap()
-					};
-					println!("got id's");
-					let mut send = {
-						let connections = self.connections.lock().await;
-						let address = connections.get(&target_conn).unwrap().stream_address.clone();
-						println!("address {address} is this with port?");
-						TcpStream::connect(&address).await?
-					};
-					println!("gonna lock");
-					{
-						println!("ip {:?}", send.peer_addr());
-						println!("sending to client");
-						send.write_all(&serialize_message(&Messages::OkServiceReport(OkServiceReportMessage::new(report.status,report.rendezvous_id, target_circ, report.message, report.service_id))).as_slice()).await?;
-					}
-				}
-			}
-			else {
-				println!("last node but not service, sending back");
-				let response = NotAMessage; // or proper failure message
-				{
-					let mut locked_stream = stream_arc.lock().await;
-					locked_stream.write_all(&serialize_message(&response)).await?;
-				}
-			}
-		}
-		Ok(())
-	}
-	
-	async fn service_report(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, report: ServiceReportMessage) -> Result<(), Error> {
-		let circuit_id = report.circ_id;
-		let end_node = {
-			self.debug_node_state().await;
-			let circuits = self.circuits.lock().await;
-			println!("we have: con {} circ {}", connection_id, circuit_id);
-			println!("we got: {:?}", circuits.get(&(circuit_id, connection_id)));
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
-		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding Report to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					println!("next address {:?}", address);
-					TcpStream::connect(&address).await?
+			println!("yes I am");
+			if self.service_table.lock().await.contains_key(&report.service_id) {
+				println!("I have the service");
+				let (target_circ, target_conn) = {
+					let table = self.service_table.lock().await;
+					*table.get(&report.service_id).unwrap()
 				};
+				println!("got id's");
+				let mut send = self.get_next_stream(&target_conn).await;
+				println!("gonna lock");
 				{
-					next_stream.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id,forward_circuit_id,report.service_id, report.address, report.message,report.username))
-					)).await.expect("couldnt write");
-				}
-			}
-			else {
-				println!("last node but not service?");
-				println!("circuit {:?}", self.circuits.lock().await.get(&(circuit_id, connection_id)).copied());
-			}
-		}
-		else
-		{
-			println!("am I service");
-			if self.node_type.contains('S')
-			{
-				println!("yes I am");
-				if self.service_table.lock().await.contains_key(&report.service_id) {
-					println!("I have the service");
-					let (target_circ, target_conn) = {
-						let table = self.service_table.lock().await;
-						*table.get(&report.service_id).unwrap()
-					};
-					println!("got id's");
-					let mut send = {
-						let connections = self.connections.lock().await;
-						let address = connections.get(&target_conn).unwrap().stream_address.clone();
-						println!("address {address} is this with port?");
-						TcpStream::connect(&address).await?
-					};
-					println!("gonna lock");
-					{
-						println!("ip {:?}", send.peer_addr());
-						println!("sending to client");
-						send.write_all(&serialize_message(&Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id, target_circ, report.service_id, report.address, report.message, report.username))).as_slice()).await?;
-					}
-				}
-			}
-			else {
-				println!("last node but not service, sending back");
-				let response = NotAMessage; // or proper failure message
-				{
-					let mut locked_stream = stream_arc.lock().await;
-					locked_stream.write_all(&serialize_message(&response)).await?;
-				}
-			}
-		}
-		Ok(())
-	}
-	
-	async fn delete_service(self: &Arc<Self>, stream_arc: &Arc<Mutex<TcpStream>>, connection_id: usize, remove: RemoveHiddenServiceMessage) -> Result<(), Error> {
-		let circuit_id = remove.circ_id;
-		let end_node = {
-			let circuits = self.circuits.lock().await;
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
-		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding RemoveService to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					TcpStream::connect(&address).await?
-				};
-				let orig_stream = Arc::clone(&stream_arc);
-				
-				{
-					next_stream.write_all(&serialize_message(&Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(forward_circuit_id, remove.username))
-					)).await.expect("couldnt write");
-				}
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				
-				{
-					// respond to original client
-					let mut locked_orig = orig_stream.lock().await;
-					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
+					println!("ip {:?}", send.peer_addr());
+					println!("sending to client");
+					send.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(target_circ, Box::from(Messages::OkServiceReport(OkServiceReportMessage::new(report.status, report.rendezvous_id, report.message, report.service_id)))))).as_slice()).await?;
 				}
 			}
 		}
 		else {
-			if !self.node_type.contains('S')
+			println!("last node but not service, sending back ok");
+			let response = NotAMessage;
 			{
-				let response = OkRemoveService(OkRemoveServiceMessage::new(2));
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				locked_stream.write_all(&serialize_message(&response)).await?;
+			}
+		}
+		Ok(())
+	}
+	
+	async fn service_report(self: &Arc<Self>, connection_id: usize, report: ServiceReportMessage) -> Result<(), Error> {
+		println!("am I service");
+		if self.node_type.contains('S')
+		{
+			println!("yes I am");
+			if self.service_table.lock().await.contains_key(&report.service_id) {
+				println!("I have the service");
+				let (target_circ, target_conn) = {
+					let table = self.service_table.lock().await;
+					*table.get(&report.service_id).unwrap()
+				};
+				println!("got id's");
+				let mut send = self.get_next_stream(&target_conn).await;
+				println!("gonna lock");
 				{
-					let mut locked_stream = stream_arc.lock().await;
-					let response = serialize_message(&response);
+					println!("ip {:?}", send.peer_addr());
+					println!("sending to client");
+					send.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(target_circ, Box::from(Messages::ServiceReport(ServiceReportMessage::new(report.rendezvous_id, target_circ, report.service_id, report.address, report.message, report.username)))))).as_slice()).await?;
+				}
+			}
+		}
+		else {
+			println!("last node but not service, sending back");
+			let response = NotAMessage; // or proper failure message
+			{
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				locked_stream.write_all(&serialize_message(&response)).await?;
+			}
+		}
+		Ok(())
+	}
+	
+	async fn delete_service(self: &Arc<Self>, connection_id: usize, circuit_id: usize ,remove: RemoveHiddenServiceMessage) -> Result<(), Error> {
+		let circ_id = remove.circ_id;
+		if !self.node_type.contains('S')
+		{
+			let response = OkRemoveService(OkRemoveServiceMessage::new(2, circ_id));
+			{
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id,Box::new(response))));
+				locked_stream.write_all(&response).await?;
+			}
+		} else {
+			if self.service_table.lock().await.contains_key(&circuit_id.clone()) {
+				self.service_table.lock().await.remove(&circuit_id.clone());
+				let response = OkRemoveService(OkRemoveServiceMessage::new(1, circ_id));
+				{
+					let mut locked_stream = self.get_next_stream(&connection_id).await;
+					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id,Box::new(response))));
 					locked_stream.write_all(&response).await?;
 				}
+				
+				let mut server = TcpStream::connect(SERVER).await?; //add node to server and if return fail end
+				let message = Messages::RemoveHiddenService(remove);
+				server.write_all(serialize_message(&message).as_slice()).await?;
+				let message = Self::read_message(&Arc::new(Mutex::new(server))).await.unwrap_or_else(|| NotAMessage);
+				if let OkRemoveService(ok) = message && ok.status == 1 {
+					self.service_table.lock().await.insert(circuit_id, (circuit_id, connection_id));
+					let response = OkRemoveService(OkRemoveServiceMessage::new(1, circ_id));
+					{
+						let mut locked_stream = self.get_next_stream(&connection_id).await;
+						let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::new(response))));
+						locked_stream.write_all(&response).await?;
+					}
+				}
+				else {
+					let response = OkRemoveService(OkRemoveServiceMessage::new(0, circ_id));
+					{
+						let mut locked_stream = self.get_next_stream(&connection_id).await;
+						locked_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::new(response))))).await?;
+					}
+				}
 			} else {
-				if self.service_table.lock().await.contains_key(&remove.circ_id.clone()) {
-					self.service_table.lock().await.remove(&remove.circ_id.clone());
-					let response = OkRemoveService(OkRemoveServiceMessage::new(1));
-					{
-						let mut locked_stream = stream_arc.lock().await;
-						let response = serialize_message(&response);
-						locked_stream.write_all(&response).await?;
-					}
-					
-					let mut server = TcpStream::connect(SERVER).await?; //add node to server and if return fail end
-					let message = Messages::RemoveHiddenService(remove);
-					server.write_all(serialize_message(&message).as_slice()).await?;
-				} else {
-					let response = OkRemoveService(OkRemoveServiceMessage::new(0));
-					{
-						let mut locked_stream = stream_arc.lock().await;
-						let response = serialize_message(&response);
-						locked_stream.write_all(&response).await?;
-					}
+				let response = OkRemoveService(OkRemoveServiceMessage::new(0, circ_id));
+				{
+					let mut locked_stream = self.get_next_stream(&connection_id).await;
+					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id,Box::new(response))));
+					locked_stream.write_all(&response).await?;
 				}
 			}
 		}
 		Ok(())
 	}
 	
-	async fn add_service(self: &Arc<Self>, connection_id: usize, stream_arc: &Arc<Mutex<TcpStream>>, add: AddHiddenServiceMessage) -> Result<(), Error> {
-		let circuit_id = add.circ_id;
-		let end_node = {
-			let circuits = self.circuits.lock().await;
-			circuits.contains_key(&(circuit_id, connection_id)) &&
-				circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
-		};
-		if !end_node {
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, connection_id)).copied().flatten()
-			} {
-				println!("Forwarding AddService to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					TcpStream::connect(&address).await?
-				};
-				let orig_stream = Arc::clone(&stream_arc);
-				
-				{
-					next_stream.write_all(&serialize_message(&Messages::AddHiddenService(AddHiddenServiceMessage::new(forward_circuit_id, add.address, add.username))
-					)).await.expect("couldnt write");
-				}
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				
-				{
-					// respond to original client
-					let mut locked_orig = orig_stream.lock().await;
-					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
-				}
+	async fn add_service(self: &Arc<Self>, connection_id: usize, circuit_id: usize ,add: AddHiddenServiceMessage) -> Result<(), Error> {
+		let circ_id = add.circ_id;
+		if !self.node_type.contains('S')
+		{
+			let response = OkHiddenService(OkHiddenServiceMessage::new(2, circ_id));
+			{
+				let mut locked_stream = self.get_next_stream(&connection_id).await;
+				locked_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::new(response))))).await?;
 			}
 		} else {
-				if !self.node_type.contains('S')
+			let mut server = TcpStream::connect(SERVER).await?; //add node to server and if return fail end
+			let message = Messages::AddHiddenService(AddHiddenServiceMessage::new(circuit_id,add.address, add.username));
+			server.write_all(serialize_message(&message).as_slice()).await?;
+			let message = Self::read_message(&Arc::new(Mutex::new(server))).await.unwrap_or_else(|| NotAMessage);
+			if let OkHiddenService(ok) = message && ok.status == 1 {
+				self.service_table.lock().await.insert(circuit_id, (circuit_id, connection_id));
+				let response = OkHiddenService(OkHiddenServiceMessage::new(1, circ_id));
 				{
-					let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(2));
-					{
-						let mut locked_stream = stream_arc.lock().await;
-						let response = serialize_message(&response);
-						locked_stream.write_all(&response).await?;
-					}
-				} else {
-					self.service_table.lock().await.insert(add.circ_id, (add.circ_id, connection_id));
-					let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(1));
-					{
-						let mut locked_stream = stream_arc.lock().await;
-						let response = serialize_message(&response);
-						locked_stream.write_all(&response).await?;
-					}
-					
-					let mut server = TcpStream::connect(SERVER).await?; //add node to server and if return fail end
-					let message = Messages::AddHiddenService(add);
-					server.write_all(serialize_message(&message).as_slice()).await?;
+					let mut locked_stream = self.get_next_stream(&connection_id).await;
+					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::new(response))));
+					locked_stream.write_all(&response).await?;
 				}
 			}
+			else {
+				let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(0, circ_id));
+				{
+					let mut locked_stream = self.get_next_stream(&connection_id).await;
+					locked_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::new(response))))).await?;
+				}
+			}
+		}
 			Ok(())
 	}
 	
@@ -637,42 +552,37 @@ impl Node {
 			return;
 		} else {
 			println!("propagating delete circuit asked");
-			let next_conn = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, *connection_id)).copied().flatten().unwrap()
-			};
-			let forward_circuit_id = next_conn.0;
-			let forward_connection_id = next_conn.1;
-			let mut next_stream = {
-				let connections = self.connections.lock().await;
-				let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-				TcpStream::connect(&address).await.expect("failed to connect")
-			};
-			let forward_connection_ip = next_stream.peer_addr().unwrap().ip().to_string();
+			if let Some(next_conn) = self.get_next_con(&connection_id, &circuit_id).await
 			{
+				let forward_circuit_id = next_conn.0;
+				let forward_connection_id = next_conn.1;
+				let mut next_stream = self.get_next_stream(&forward_connection_id).await;
+				let forward_connection_ip = next_stream.peer_addr().unwrap().ip().to_string();
 				{
-					next_stream.write_all(&serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(forward_circuit_id)))).await.expect("couldnt write");
-				}
-				
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				if let OkDeleteCircuit(ok) = response_msg && ok.status == 1 {
 					{
-						let mut stream_locked = stream_arc.lock().await;
-						stream_locked.write_all(&serialize_message(&OkDeleteCircuit(ok))).await.expect("couldnt write");
+						next_stream.write_all(&serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(forward_circuit_id)))).await.expect("couldnt write");
 					}
-					self.circuits.lock().await.remove(&(circuit_id, *connection_id));
-					self.circuits.lock().await.remove(&(forward_circuit_id, forward_connection_id));
-					self.delete_connection(&connection_id, &connection_ip).await;
-					self.delete_connection(&forward_connection_id, &forward_connection_ip).await;
-					return;
-				} else {
-					println!("failed to delete circuit asked");
-					{
-						let mut stream_locked = stream_arc.lock().await;
-						stream_locked.write_all(&serialize_message(&OkDeleteCircuit(OkDeleteCircuitMessage::new(0)))).await.expect("failed to write");
+					
+					let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
+					println!("from next {:?}", response_msg);
+					if let OkDeleteCircuit(ok) = response_msg && ok.status == 1 {
+						{
+							let mut stream_locked = stream_arc.lock().await;
+							stream_locked.write_all(&serialize_message(&OkDeleteCircuit(ok))).await.expect("couldnt write");
+						}
+						self.circuits.lock().await.remove(&(circuit_id, *connection_id));
+						self.circuits.lock().await.remove(&(forward_circuit_id, forward_connection_id));
+						self.delete_connection(&connection_id, &connection_ip).await;
+						self.delete_connection(&forward_connection_id, &forward_connection_ip).await;
+						return;
+					} else {
+						println!("failed to delete circuit asked");
+						{
+							let mut stream_locked = stream_arc.lock().await;
+							stream_locked.write_all(&serialize_message(&OkDeleteCircuit(OkDeleteCircuitMessage::new(0)))).await.expect("failed to write");
+						}
+						return;
 					}
-					return;
 				}
 			}
 		}
@@ -695,21 +605,21 @@ impl Node {
 	}
 	
 	//extends a circuit by its identifiers
-	async fn extend_circuit(self: &Arc<Self>, connection_id: &usize, stream_arc: &Arc<Mutex<TcpStream>>, extend: ExtendCircuitMessage) {
-		let circuit_id = extend.circ_id;
+	async fn extend_circuit(self: &Arc<Self>, connection_id: &usize, circuit_id: usize ,extend: ExtendCircuitMessage) {
 		let address:SocketAddr = extend.address.parse().expect("failed to parse address");
 		
 		let circuit_exists = {
 			let circuits = self.circuits.lock().await;
 			circuits.contains_key(&(circuit_id, *connection_id))
 		};
+		let circ_id = extend.circ_id;
 		println!("extend_circuit: checking CircuitID {circuit_id}, ConnectionID {connection_id}, exists? {circuit_exists}");
 		if !circuit_exists {
 			println!("circuit not found");
 			self.debug_node_state().await;
 			{
-				let mut locked_stream = stream_arc.lock().await;
-				locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(0, Vec::new(), Vec::new())))).await.expect("couldnt write");
+				let mut locked_stream = self.get_next_stream(connection_id).await;
+				locked_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(Messages::OkExtendCircuit(OkExtendCircuitMessage::new(0, circ_id, Vec::new(), Vec::new()))))))).await.expect("couldnt write");
 			}
 			return;
 		}
@@ -758,8 +668,8 @@ impl Node {
 					*circuits.get_mut(&(circuit_id, *connection_id)).unwrap() = Some((new_circuit_id, address_id));
 					circuits.insert((new_circuit_id, address_id), Some((circuit_id, *connection_id)));
 					{
-						let mut locked_stream = stream_arc.lock().await;
-						locked_stream.write_all(&*serialize_message(&Messages::OkExtendCircuit(OkExtendCircuitMessage::new(1, ok.public_secret, ok.certificate)))).await.expect("couldnt write");
+						let mut locked_stream = self.get_next_stream(connection_id).await;
+						locked_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(Messages::OkExtendCircuit(OkExtendCircuitMessage::new(1,circ_id ,ok.public_secret, ok.certificate))))))).await.expect("couldnt write");
 					}
 					println!(" circuit extended ok");
 				}
@@ -768,44 +678,17 @@ impl Node {
 			}
 			return;
 		}
-		let send_extend = {
-			let circuits = self.circuits.lock().await;
-			circuits.get(&(circuit_id, *connection_id)).unwrap().is_some()
-		};
-		if send_extend
-		{
-			if let Some(next_conn) = {
-				let circuits = self.circuits.lock().await;
-				circuits.get(&(circuit_id, *connection_id)).copied().flatten()
-			} {
-				println!("Forwarding ExtendCircuit to next node");
-				
-				let forward_circuit_id = next_conn.0;
-				let forward_connection_id = next_conn.1;
-				let mut next_stream = {
-					let connections = self.connections.lock().await;
-					let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
-					TcpStream::connect(&address).await.expect("failed to connect")
-				};
-				let orig_stream = Arc::clone(&stream_arc);
-				
-				{
-					next_stream.write_all(&serialize_message(&Messages::ExtendCircuit(
-						ExtendCircuitMessage::new(address.clone().to_string(), forward_circuit_id,extend.public_secret,extend.salt)
-					))).await.expect("couldnt write");
-				}
-				let response_msg = Self::read_message(&Arc::new(Mutex::new(next_stream))).await.expect("couldnt read");
-				println!("from next {:?}", response_msg);
-				
-				{
-					// respond to original client
-					let mut locked_orig = orig_stream.lock().await;
-					locked_orig.write_all(&serialize_message(&response_msg)).await.expect("couldnt write");
-				}
-				
-			}
-			return;
-		}
+	}
+	
+	async fn get_next_stream(self: &Arc<Self>, forward_connection_id: &usize) -> TcpStream {
+		let connections = self.connections.lock().await;
+		let address = connections.get(&forward_connection_id).unwrap().stream_address.clone();
+		TcpStream::connect(&address).await.expect("failed to connect")
+	}
+	
+	async fn get_next_con(self: &Arc<Self>, connection_id: &usize, circuit_id: &usize) -> Option<(usize, usize)> {
+		let circuits = self.circuits.lock().await;
+		circuits.get(&(*circuit_id, *connection_id)).copied().flatten()
 	}
 	
 	//creates an id for the circuit
@@ -897,17 +780,21 @@ impl Node {
 		let info = "node ip ".to_owned() + self.address.as_str() + " forward";
 		let aes_key_for = AES::HKDF(&shared_secret, &circ.salt, info.into_bytes().as_ref(), KEY_BYTES);
 		println!("AES: {aes_key_for:?} of ip: {0}", self.address);
-		self.key_table.lock().await.insert((circuit_id,connection_id), BigUint::from_bytes_be(&aes_key_for.clone()));
+		self.key_table.lock().await.insert((circuit_id,connection_id), aes_key_for.clone());
 		
 		self.circuits.lock().await.insert((circuit_id, connection_id), None);
 		println!("create_circuit: circuit inserted ({circuit_id}, {connection_id})");
 		self.debug_node_state().await;
-		let message_for_cirt = serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1, public_secret.clone(), Vec::new())));
+		let message_for_cert = serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1, public_secret.clone(), Vec::new())));
+		
 		let mut hasher = Sha256::new();
-		hasher.update(message_for_cirt);
+		println!("SIGN BYTES: {:?}", message_for_cert);
+		hasher.update(message_for_cert);
 		let digest = hasher.finalize();
+		
 		let num_cert = RSA::encrypt_decrypt_certificate(&BigUint::from_bytes_be(&digest.to_vec()), &self.rsakey.private.clone());
 		let certificate = num_cert.to_bytes_be();
+		println!("SIGN HASH: {:?}", digest);
 		let mut locked_stream = stream_arc.lock().await;
 		locked_stream.write_all(&*serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(1,public_secret,certificate)))).await?;
 		println!("created circuit");
@@ -940,6 +827,8 @@ impl Node {
 		if let Some(value) = Self::read_data(stream_arc, &mut buffer).await {
 			return value;
 		}
+		println!("MESSAGE SIZE READ: {}", message_size);
+		println!("RAW BYTES: {:?}", buffer);
 		let message = deserialize_message(buffer.clone());
 		Some(message)
 	}

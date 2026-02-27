@@ -1,10 +1,9 @@
-use num_bigint::{BigUint, BigInt, ToBigInt};
-use num_traits::{One, Zero, FromPrimitive};
-use std::ops::{Shl, Shr};
-use rand::{Rng};
+use num_bigint::{BigInt, BigUint, ToBigInt};
+use num_traits::{One, Zero};
 use rand::rngs::OsRng;
+use rand::Rng;
 use sha2::{Digest, Sha256};
-use sha2::digest::Update;
+use std::ops::Shr;
 
 trait RSAkey {
 	fn getK(&self) -> BigUint;
@@ -107,8 +106,8 @@ fn mod_pow(mut base: BigUint, mut exp: BigUint, modu: &BigUint) -> BigUint
 
 pub fn generate_keypair() -> KeyPair
 {
-    let p = generate_random_prime(128);
-    let q = generate_random_prime(128);
+    let p = generate_random_prime(1024);
+    let q = generate_random_prime(1024);
 
     let n = &p * &q;
     let phi = (&p - BigUint::one()) * (&q - BigUint::one());
@@ -133,11 +132,15 @@ pub fn encrypt_decrypt_certificate<Key: RSAkey>(message: &BigUint, key: &Key) ->
 pub fn verify_certificate(message: &Vec<u8>, key: PublicKey, certificate: &BigUint) -> bool
 {
 	let raw_cert = encrypt_decrypt_certificate(certificate, &key);
-	let byte_cert = raw_cert.to_bytes_be();
 	let mut hasher = Sha256::new();
-	sha2::Digest::update(&mut hasher, message);
+	Digest::update(&mut hasher, message);
 	let digest = hasher.finalize().as_slice().to_vec();
-	byte_cert == digest
+	println!("VERIFY HASH: {:?}", digest);
+	let num_digest = BigUint::from_bytes_be(&digest);
+	println!("DIGEST NUM: {}", num_digest);
+	println!("MODULUS: {}", key.n);
+	println!("DIGEST >= MODULUS? {}", num_digest >= key.n);
+	raw_cert == num_digest
 }
 
 fn random_biguint(bits: usize) -> BigUint
@@ -211,7 +214,7 @@ fn is_probable_prime(n: &BigUint, k: u32) -> bool
     loop
     {
         let candidate = random_biguint(bits);
-        if is_probable_prime(&candidate, 10)
+        if is_probable_prime(&candidate, 40)
         {
             return candidate;
         }
