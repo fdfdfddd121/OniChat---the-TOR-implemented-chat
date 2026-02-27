@@ -1,4 +1,3 @@
-use std::ptr::hash;
 use sha2::Digest;
 const KEY_BITS: usize = 256; //how long the key is in bits. same as the AES version you want
 pub const KEY_BYTES: usize = KEY_BITS / 8; //how long the key is in bytes. used for checking if the key input is the correct length
@@ -418,22 +417,22 @@ fn ghash(hashkey: &Vec<u8>, auth_data: &Vec<u8>, cipher_text: &Vec<u8>) -> u128
 	hash.last().unwrap().clone()
 }
 
-pub fn auth_encrypt(key:&Vec<u8>,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) -> (Vec<u8>, Vec<u8>)
+pub fn auth_encrypt(key:&Vec<u8>,nonce:&Vec<u8>,plaintext:&Vec<u8>,auth_data: &Vec<u8>) -> (Vec<u8>, Vec<u8>)
 {
-	let block_num = (plaintext.as_bytes().len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
-	let rem = plaintext.as_bytes().len() % BLOCK_BYTES;
+	let block_num = (plaintext.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
+	let rem = plaintext.len() % BLOCK_BYTES;
 	let block_bytes = if rem == 0 { 16 } else { rem };
-	let mut ciphertext = vec![0; plaintext.as_bytes().len()];
+	let mut ciphertext = vec![0; plaintext.len()];
 	
 	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.to_vec());
 	let init_counter = {
-		if nonce.as_bytes().len()==BLOCK_WORDS*3{
-		let mut counter = nonce.as_bytes().to_vec();
+		if nonce.len()==BLOCK_WORDS*3{
+		let mut counter = nonce.to_vec();
 		counter.append(&mut 1u32.to_be_bytes().to_vec());
 		counter
 		}
 		else {
-			ghash(&hashkey, &Vec::new(), &nonce.as_bytes().to_vec()).to_be_bytes().to_vec()
+			ghash(&hashkey, &Vec::new(), &nonce.to_vec()).to_be_bytes().to_vec()
 		}
 	};
 	let mut counter = init_counter.clone();
@@ -443,11 +442,11 @@ pub fn auth_encrypt(key:&Vec<u8>,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) 
 		new_counter = new_counter.wrapping_add(1); //compact +1 mod 2^32 to be one line
 		counter[BLOCK_WORDS*3..].copy_from_slice(new_counter.to_be_bytes().as_slice());
 		if i!=block_num {
-			let plain_bytes = plaintext.as_bytes()[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES].to_vec();
+			let plain_bytes = plaintext[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES].to_vec();
 			ciphertext[(i-1)*BLOCK_BYTES..i*BLOCK_BYTES].copy_from_slice((u128::from_be_bytes(plain_bytes.try_into().unwrap()) ^ u128::from_be_bytes(encrypt(&counter, &key_bytes).try_into().unwrap())).to_be_bytes().as_slice());
 		}
 	}
-	let mut plain_bytes = plaintext.as_bytes()[(block_num-1)*BLOCK_BYTES..].to_vec();
+	let mut plain_bytes = plaintext[(block_num-1)*BLOCK_BYTES..].to_vec();
 	plain_bytes.resize(BLOCK_BYTES, 0);
 	let mut fixed_last = encrypt(&counter, &key_bytes)[..block_bytes].to_vec();
 	fixed_last.resize(BLOCK_BYTES, 0);
@@ -459,7 +458,7 @@ pub fn auth_encrypt(key:&Vec<u8>,nonce:&str,plaintext:&str,auth_data: &Vec<u8>) 
 	(ciphertext, auth_tag)
 }
 
-pub fn auth_decrypt(key:&Vec<u8>, nonce:&str, ciphertext: &Vec<u8>, auth_data: &Vec<u8>, auth_tag: &Vec<u8>) -> Vec<u8>
+pub fn auth_decrypt(key:&Vec<u8>, nonce:&Vec<u8>, ciphertext: &Vec<u8>, auth_data: &Vec<u8>, auth_tag: &Vec<u8>) -> Vec<u8>
 {
 	let block_num = (ciphertext.len() + BLOCK_BYTES - 1)/BLOCK_BYTES;
 		let rem = ciphertext.len() % BLOCK_BYTES;
@@ -468,13 +467,13 @@ pub fn auth_decrypt(key:&Vec<u8>, nonce:&str, ciphertext: &Vec<u8>, auth_data: &
 	
 	let hashkey = encrypt(&vec![b'\0'; BLOCK_BYTES], &key.to_vec());
 	let init_counter = {
-		if nonce.as_bytes().len()==BLOCK_WORDS*3{
-			let mut counter = nonce.as_bytes().to_vec();
+		if nonce.len()==BLOCK_WORDS*3{
+			let mut counter = nonce.to_vec();
 			counter.append(&mut 1u32.to_be_bytes().to_vec());
 			counter
 		}
 		else {
-			ghash(&hashkey, &Vec::new(), &nonce.as_bytes().to_vec()).to_be_bytes().to_vec()
+			ghash(&hashkey, &Vec::new(), &nonce.to_vec()).to_be_bytes().to_vec()
 		}
 	};
 	let key_bytes = key.to_vec();
@@ -577,6 +576,17 @@ pub fn HKDF(diffie_key:&Vec<u8>,salt:&Vec<u8>, info:&Vec<u8>, key_length:usize) 
 	HKDF_expand(&part_random_key, &info, key_length)
 }
 
+pub fn increment_nonce(nonce: &mut Vec<u8>) -> Result<(), ()> {
+	for b in nonce.iter_mut().rev() {
+		let (new, overflow) = b.overflowing_add(1);
+		*b = new;
+		if !overflow {
+			return Ok(());
+		}
+	}
+	Err(())
+}
+
 // /// decrypts a vector of 2d arrays of bytes using a key
 // /// # Arguments
 // /// * `ciphertext` - vector of 2d arrays of bytes we want to decrypt
@@ -608,12 +618,12 @@ mod test {
 		let auth_data = vec![];
 		
 		// Encrypt
-		let (ciphertext, tag) = auth_encrypt(&key.as_bytes().to_vec(), nonce, plaintext, &auth_data.clone());
+		let (ciphertext, tag) = auth_encrypt(&key.as_bytes().to_vec(), &nonce.as_bytes().to_vec(), &plaintext.as_bytes().to_vec(), &auth_data.clone());
 		println!("Ciphertext: {:X?}", ciphertext);
 		println!("Auth tag: {:X?}", tag);
 		
 		// Decrypt
-		let decrypted = auth_decrypt(&key.as_bytes().to_vec(), nonce, &ciphertext, &auth_data, &tag);
+		let decrypted = auth_decrypt(&key.as_bytes().to_vec(), &nonce.as_bytes().to_vec(), &ciphertext, &auth_data, &tag);
 		println!("Decrypted: {:?}", String::from_utf8_lossy(&decrypted));
 		
 		// Check equality
