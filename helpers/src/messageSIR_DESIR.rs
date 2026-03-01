@@ -40,9 +40,9 @@ pub mod message_codes
 	pub const TOR_WRAPPER: u8 = 33;
 	pub const ENCRYPTED_PACKET: u8 = 34;
 
-	pub const CHANGE_DETAILS_REQ: u8 = 18;
-	pub const CHANGE_DETAILS_OK: u8 = 19;
-	pub const CHANGE_DETAILS_DENY: u8 = 20;
+	pub const CHANGE_DETAILS_REQ: u8 = 35;
+	pub const CHANGE_DETAILS_OK: u8 = 36;
+	pub const CHANGE_DETAILS_DENY: u8 = 37;
 }
 
 #[derive(Debug)]
@@ -83,6 +83,9 @@ pub enum Messages
 	SendMsg(SendMsgMessage),
 	TorWrapper(TorWrapperMessage),
 	EncryptedPacket(EncryptedPacketMessage),
+	ChangeDetailsReq(ChangeDetailsReqMessage),
+	ChangeDetailsOk(ChangeDetailsOkMessage),
+	ChangeDetailsDeny(ChangeDetailsDenyMessage),
 }
 
 #[derive(Debug)]
@@ -100,10 +103,7 @@ impl TorWrapperMessage {
 #[derive(Debug)]
 pub struct SendMsgMessage {
 	pub message: String,
-	OkDeleteCircuit(OkDeleteCircuitMessage),
-	ChangeDetailsReq(ChangeDetailsReqMessage),
-	ChangeDetailsOk(ChangeDetailsOkMessage),
-	ChangeDetailsDeny(ChangeDetailsDenyMessage),
+
 }
 
 
@@ -840,7 +840,6 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let fields = pop_with_usize_len(&message[1..], 3);
 			Messages::EncryptedPacket(EncryptedPacketMessage::new(fields[1].clone(),fields[0].clone(),fields[2].clone()))
 		},
-		}
 		message_codes::CHANGE_DETAILS_REQ => {
 			let fields = pop_with_usize_len(&message[1..], 3);
 
@@ -1146,7 +1145,6 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::EncryptedPacket(message_spec) => {
 			push_with_custom_len(&mut serialized, &[message_spec.tag.as_ref(), message_spec.nonce.as_ref(), message_spec.data.as_ref()]);
-		}
 		},
 		Messages::ChangeDetailsReq(message_spec) => {
 			push_with_custom_len(&mut serialized, &[

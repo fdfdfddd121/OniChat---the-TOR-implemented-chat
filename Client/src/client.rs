@@ -52,20 +52,14 @@ pub struct Client {
 
 
 const SERVER_ADDRESS: &'static str = "server:38550";
+const NUMBER_OF_NODES: usize = 2;
 const LOGIN_OPTION: u8 = SIGNUP_OPTION - 1;
 const SIGNUP_OPTION: u8 = CONNECT_TO_CLIENT - 1;
 const CONNECT_TO_CLIENT: u8 = SEND_MESSAGE_OPTION - 1;
 const SEND_MESSAGE_OPTION: u8 = PRINT_MESSAGES_OPTION - 1;
-const PRINT_MESSAGES_OPTION: u8 = EXIT_OPTION - 1;
-const EXIT_OPTION: u8 = 6;
-const NUMBER_OF_NODES: usize = 2;
-const SIGNUP_OPTION: u8 = GET_NODES_OPTION - 1;
-const GET_NODES_OPTION: u8 = CREATE_CIRCUIT_OPTION - 1;
-const CREATE_CIRCUIT_OPTION: u8 = EXTEND_CIRCUIT_OPTION - 1;
-const EXTEND_CIRCUIT_OPTION: u8 = DELETE_CIRCUIT_OPTION - 1;
-const DELETE_CIRCUIT_OPTION: u8 = CHANGE_DETAILS_OPTION - 1;
+const PRINT_MESSAGES_OPTION: u8 = CHANGE_DETAILS_OPTION - 1;
 const CHANGE_DETAILS_OPTION: u8 = EXIT_OPTION - 1;
-const EXIT_OPTION: u8 = 8;
+const EXIT_OPTION: u8 = 7;
 
 impl Client {
 	
@@ -117,13 +111,8 @@ impl Client {
             println!("3. Connect to user");
 	        println!("4. Send message");
 	        println!("5. Print messages");
-            println!("6. Exit");
-            println!("3. Get nodes list");
-	        println!("4. Create Circuit");
-	        println!("5. Extend Circuit");
-	        println!("6. Delete Circuit");
-			println!("7. Change User Details");
-            println!("8. Exit");
+			println!("6. Change User Details");
+            println!("7. Exit");
             println!("Enter your choice:");
 
             let mut choice = String::new();
@@ -143,7 +132,7 @@ impl Client {
 
                 CONNECT_TO_CLIENT => {
                     println!("Connect to client selected");
-	                let choice = self.choose_service().await;
+	                let choice = self.choose_service(None).await;
 	                if choice == usize::MAX
 	                {
 		                println!("Invalid choice");
@@ -176,6 +165,37 @@ impl Client {
 			            continue;
 		            }
 		            self.print_messages(user_id).await;
+	            }
+	            
+	            CHANGE_DETAILS_OPTION => {
+		            println!("Enter new username:");
+		            let mut username = String::new();
+		            std::io::stdin().read_line(&mut username).expect("failed to read");
+		            let username = username.trim().to_string();
+		            
+		            println!("Enter new password:");
+		            let mut password = String::new();
+		            std::io::stdin().read_line(&mut password).expect("failed to read");
+		            let password = password.trim().to_string();
+		            
+		            let message = Messages::ChangeDetailsReq(
+			            ChangeDetailsReqMessage::new(
+				            self.token.lock().await.clone(),
+				            username,
+				            password,
+			            )
+		            );
+		            
+		            let messag = serialize_message(&message);
+		            
+		            let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
+		            stream.write_all(&messag).await?;
+		            
+		            let message  = Client::read_from_stream(&mut stream).await?;
+		            if let Messages::ChangeDetailsOk(list) = message
+		            {
+			            println!("Details updated successfully");
+		            }
 	            }
 	            
                 EXIT_OPTION => {
@@ -1043,194 +1063,6 @@ impl Client {
 		self.print_circuits().await;
 		Ok(())
 	}
-		                println!("--- Nodes list ---");
-		                self.nodes = list.nodes.clone();
-		                self.print_nodes();
-	                }
-                }
-	            
-	            CREATE_CIRCUIT_OPTION => {
-		            let node;
-		            println!("Create circuit");
-		            if self.nodes.len() > 0
-		            {
-			            loop {
-				            println!("Choose node from list:");
-				            self.print_nodes();
-				            let mut choice = String::new();
-				            std::io::stdin().read_line(&mut choice)?;
-				            let choice: u8 = choice.trim().parse().unwrap_or(0);
-				            if choice > self.nodes.len() as u8 || choice == 0 {
-					            println!("Invalid choice");
-				            } else if !self.nodes[(choice - 1) as usize].node_type.contains('G') {
-					            println!("can't start with a node that is not a Guard");
-				            } else {
-					            node = self.nodes[(choice - 1) as usize].clone();
-					            break;
-				            }
-			            }
-			            let mut stream = TcpStream::connect(node.address.clone()).await?;
-			            let mut rng = rand::rng();
-			            let mut id;
-			            loop
-			            {
-				            id = usize::from_ne_bytes(rng.random());
-				            if !self.conversations.contains_key(&id)
-				            {
-					            break;
-				            }
-			            }
-			            let private_secret = Diffie_Hellman::generate_private_secret();
-			            let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
-			            let mut salt:Vec<u8> = Vec::new();
-			            rng.fill_bytes(&mut salt);
-			            stream.write_all(&*serialize_message(&Messages::CreateCircuit(CreateCircuitMessage { circ_id: id, public_secret: public_secret.to_vec(), salt:salt.clone() }))).await?;
-			            let message = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-			            if let Messages::OkCircuit(ok) = message
-			            {
-				            if ok.status != 1 {
-					            println!("can't create circuit");
-				            } else {
-					            println!(" circuit made ok");
-					            let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok.public_secret.clone()));
-					            let info = "node ip ".to_owned() + node.address.as_str() + " forward";
-					            let AES_key_for = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref() , KEY_BYTES);
-					            self.conversations.insert(id, stream);
-					            self.circuit_table.insert(id, {
-						            let mut circ:Vec<(Node,BigUint)> = Vec::new();
-						            println!("AES: {AES_key_for:?} of ip: {0}", node.address);
-						            circ.push((node, BigUint::from_bytes_be(&AES_key_for.clone())));
-						            circ
-					            });
-				            }
-			            } else {
-				            println!("communication error with node");
-			            }
-		            } else{
-			            println!("no nodes to create circuit");
-		            }
-		            
-	            }
-	            EXTEND_CIRCUIT_OPTION => {
-		            println!("Extend circuit");
-		            if self.conversations.len() > 0
-		            {
-			            let circuit_id = self.choose_circuit();
-			            let node;
-			            loop {
-				            println!("Choose node from list:");
-				            self.print_nodes();
-				            let mut choice = String::new();
-				            std::io::stdin().read_line(&mut choice)?;
-				            let choice: u8 = choice.trim().parse().unwrap_or(0);
-				            if choice > self.nodes.len() as u8 || choice == 0 {
-					            println!("Invalid choice");
-				            } else if self.nodes[(choice - 1) as usize].node_type.contains('G') {
-					            println!("can't extend into a Guard");
-				            } else if self.circuit_table[&circuit_id].iter().any(|(node,key)| &self.nodes[(choice - 1) as usize] == node) {
-					            println!("can't use same node in a circuit")
-				            } else {
-					            node = self.nodes[(choice - 1) as usize].clone();
-					            break;
-				            }
-			            }
-			            let private_secret = Diffie_Hellman::generate_private_secret();
-			            let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
-			            let mut salt:Vec<u8> = Vec::new();
-			            rng().fill_bytes(&mut salt);
-			            
-			            let stream = self.conversations.get_mut(&circuit_id).unwrap();
-			            stream.write_all(&*serialize_message(&Messages::ExtendCircuit(ExtendCircuitMessage::new(node.address.clone(), circuit_id.clone(), public_secret.clone(), salt.clone())))).await?;
-			            let message = Client::read_from_stream(stream).await.try_into().unwrap();
-			            if let Messages::OkExtendCircuit(ok) = message
-			            {
-					            if ok.status != 1 {
-						            println!("can't extend circuit");
-					            } else {
-						            println!(" circuit extended");
-						            let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()),&BigUint::from_bytes_be(&ok.public_secret.clone()));
-						            let info = "node ip ".to_owned() + node.address.as_str() + " forward";
-						            let AES_key_for = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref() , KEY_BYTES);
-						            println!("AES: {AES_key_for:?} ip {0}", node.address);
-						            self.circuit_table.get_mut(&circuit_id).unwrap().push((node, BigUint::from_bytes_be(&AES_key_for.clone())));
-					            }
-			            } else {
-					            println!("communication error with node");
-				            }
-		            
-		            }
-		            else{
-			            println!("no circuit to extend")
-		            }
-	            },
-	            
-	            DELETE_CIRCUIT_OPTION => {
-		            println!("DELETE circuit");
-		            if self.conversations.len() > 0
-		            {
-			            let circuit_id = self.choose_circuit();
-			            let stream = self.conversations.get_mut(&circuit_id).unwrap();
-			            stream.write_all(&*serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id)))).await?;
-			            let message = Client::read_from_stream(stream).await.try_into().unwrap();
-			            if let Messages::OkDeleteCircuit(ok) = message
-			            {
-				            if ok.status != 1 {
-					            println!("can't delete circuit");
-				            } else {
-					            println!(" circuit deleted");
-					            self.circuit_table.remove(&circuit_id);
-					            self.conversations.remove(&circuit_id);
-				            }
-			            } else {
-				            println!("communication error with node");
-			            }
-		            }
-		            else{
-			            println!("no circuit to delete")
-		            }
-	            }
-				CHANGE_DETAILS_OPTION => {
-					println!("Enter new username:");
-					let mut username = String::new();
-					std::io::stdin().read_line(&mut username).expect("failed to read");
-					let username = username.trim().to_string();
-
-					println!("Enter new password:");
-					let mut password = String::new();
-					std::io::stdin().read_line(&mut password).expect("failed to read");
-					let password = password.trim().to_string();
-
-					let message = Messages::ChangeDetailsReq(
-						ChangeDetailsReqMessage::new(
-							self.token.clone(),
-							username,
-							password,
-						)
-					);
-
-					let messag = serialize_message(&message);
-
-					let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
-					stream.write_all(&messag).await?;
-
-					let message  = Client::read_from_stream(&mut stream).await.try_into().unwrap();
-					if let Messages::ChangeDetailsOk(list) = message
-					{
-						println!("Details updated successfully");
-					}
-				}
-	            
-                EXIT_OPTION => {
-                    println!("Bye!");
-                    break;
-                }
-
-                _ => println!("Invalid choice"),
-            }
-        }
-
-        Ok(())
-    }
 	
 	async fn choose_user_to_send(self: &Arc<Self>) -> usize {
 		loop {
@@ -1290,18 +1122,51 @@ impl Client {
 		}
 	}
 	//gets the user's chosen service
-	async fn choose_service(self: &Arc<Self>) -> usize {
+	async fn choose_service(self: &Arc<Self>, username: Option<&str>) -> usize {
 		self.get_services().await.expect("failed to refresh services");
+		
 		loop {
-			if self.services.lock().await.is_empty()
-			{
-				break usize::MAX;
+			// Build filtered index list
+			let filtered_indices: Vec<usize> = {
+				let services = self.services.lock().await;
+				
+				if services.is_empty() {
+					return usize::MAX;
+				}
+				
+				services
+					.iter()
+					.enumerate()
+					.filter(|(_, s)| {
+						if let Some(name) = username {
+							!name.is_empty() && s.username == name
+						} else {
+							true
+						}
+					})
+					.map(|(i, _)| i)
+					.collect()
+			};
+			
+			if filtered_indices.is_empty() {
+				println!("No services found for given username");
+				return usize::MAX;
 			}
+			
 			println!("Choose service from list:");
-			self.print_services().await;
+			
+			{
+				let services = self.services.lock().await;
+				for (display_i, original_i) in filtered_indices.iter().enumerate() {
+					println!("{}. {:?}", display_i + 1, services[*original_i]);
+				}
+			}
 			
 			let mut chosen = String::new();
-			std::io::stdin().read_line(&mut chosen).expect("failed to get input");
+			std::io::stdin()
+				.read_line(&mut chosen)
+				.expect("failed to get input");
+			
 			let choice: usize = match chosen.trim().parse() {
 				Ok(num) => num,
 				Err(_) => {
@@ -1310,15 +1175,13 @@ impl Client {
 				}
 			};
 			
-			let services_len = self.services.lock().await.len();
-			if choice == 0 || choice > services_len {
+			if choice == 0 || choice > filtered_indices.len() {
 				println!("Invalid choice");
 				continue;
 			}
 			
-			return choice - 1;
+			return filtered_indices[choice - 1];
 		}
-
 	}
 	
 	//creates a byte vector for a login message from a given username and password
