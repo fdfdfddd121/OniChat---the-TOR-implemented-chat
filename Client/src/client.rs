@@ -192,7 +192,7 @@ impl Client {
 		            stream.write_all(&messag).await?;
 		            
 		            let message  = Client::read_from_stream(&mut stream).await?;
-		            if let Messages::ChangeDetailsOk(list) = message
+		            if let Messages::ChangeDetailsOk(_list) = message
 		            {
 			            println!("Details updated successfully");
 		            }
