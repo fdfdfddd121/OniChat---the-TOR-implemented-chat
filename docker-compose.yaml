@@ -33,6 +33,8 @@ services:
       - SYS_PTRACE
     security_opt:
       - seccomp=unconfined
+    ports:
+      - "40000:40000"
 
 
   node1:
@@ -105,6 +107,8 @@ services:
       - SYS_PTRACE
     security_opt:
       - seccomp=unconfined
+    ports:
+      - "40000:40001"
 
 
   node4:

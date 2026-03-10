@@ -10,10 +10,13 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
+use std::time::Duration;
 use chrono::{DateTime, Local};
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Mutex};
+use tokio::select;
+use tokio::sync::{oneshot, Mutex, Notify};
+use tokio::time::timeout;
 
 const LISTEN_ADDRESS: &str = "0.0.0.0:38420";
 
@@ -48,6 +51,7 @@ pub struct Client {
 	messages: Arc<Mutex<HashMap<String, Vec<Message>>>>,
 	username: Arc<Mutex<String>>,
 	token: Arc<Mutex<String>>,
+	shutdown: Arc<Notify>,
 }
 
 
@@ -75,6 +79,7 @@ impl Client {
 			pending_responses: Arc::new(Mutex::new(HashMap::new())),
 			username: Arc::new(Mutex::new(String::new())),
 			token: Arc::new(Mutex::new(String::new())),
+			shutdown: Arc::new(Notify::new()),
 		}
 	}
 	
@@ -93,7 +98,18 @@ impl Client {
 		}
 	}
 	
-	
+	//the handler for gui
+	async fn handle_gui(self: Arc<Self>, mut stream: TcpStream) -> io::Result<()> {
+		loop {
+			let message = Self::read_from_stream(&mut stream).await?;
+			if let NotAMessage = message {
+				break;
+			}
+			
+		}
+		self.shutdown.notify_waiters();
+		Ok(())
+	}
 	
 	//runs the client and gets input
     pub async fn start(self: Arc<Self>) -> io::Result<()> {
@@ -103,31 +119,91 @@ impl Client {
 				client.start_listener(LISTEN_ADDRESS).await.expect("failed in listener");
 			}
 		});
+		{
+			let listner = TcpListener::bind("0.0.0.0:40000").await?;
+			match timeout(Duration::from_secs(10), listner.accept()).await
+			{
+				Ok(Ok((socket, peer_addr))) => {
+					println!("GUI accepted connection from {}", peer_addr);
+					let gui_client = Arc::clone(&self);
+					tokio::spawn(async move {
+						gui_client.handle_gui(socket).await.expect("failed to handle");
+					});
+				}
+				_ => {
+					println!("no GUI");
+				}
+			};
+		}
         loop {
-            // menu
-            println!("--- Menu ---");
-            println!("1. login");
-            println!("2. Register");
-            println!("3. Connect to user");
+	        // menu
+	        println!("--- Menu ---");
+	        println!("1. login");
+	        println!("2. Register");
+	        println!("3. Connect to user");
 	        println!("4. Send message");
 	        println!("5. Print messages");
-			println!("6. Change User Details");
-            println!("7. Exit");
-            println!("Enter your choice:");
+	        println!("6. Change User Details");
+	        println!("7. Exit");
+	        println!("Enter your choice:");
+	        
+	        select! {
+		        _ = self.shutdown.notified() =>
+		        {
+			        println!("Shutting down");
+			        break;
+		        }
+		        result = tokio::task::spawn_blocking(|| {
+			                    let mut choice = String::new();
+                                std::io::stdin().read_line(&mut choice).unwrap();
+			        choice
+		        }) => {
 
-            let mut choice = String::new();
-            std::io::stdin().read_line(&mut choice)?;
-            let choice: u8 = choice.trim().parse().unwrap_or(0);
+            let choice: u8 = result.unwrap().trim().parse().unwrap_or(0);
 
             match choice {
                 LOGIN_OPTION => {
                     println!("login selected");
-	                self.login().await?;
+	                println!("Enter username: ");
+	                let mut username = String::new();
+	                std::io::stdin().read_line(&mut username)?;
+	                let username = username.trim();
+	                println!("Enter password: ");
+	                let mut password = String::new();
+	                std::io::stdin().read_line(&mut password)?;
+	                let password = password.trim();
+	                self.login(&username, &password).await?;
                 }
 
                 SIGNUP_OPTION => {
                     println!("Register selected");
-	                self.signup().await?;
+	                println!("Enter your username:");
+	                let mut username = String::new();
+	                std::io::stdin().read_line(&mut username)?;
+	                let username = username.trim();
+	                let mut password;
+	                let mut confirm_password;
+	                loop
+	                {
+		                println!("Enter your password:");
+		                password = String::new();
+		                std::io::stdin().read_line(&mut password)?;
+		                password = password.trim().parse().unwrap();
+		                if !password.is_empty() {
+			                break;
+		                }
+	                }
+	                loop
+	                {
+		                println!("Confirm your password:");
+		                confirm_password = String::new();
+		                std::io::stdin().read_line(&mut confirm_password)?;
+		                confirm_password = confirm_password.trim().parse().unwrap();
+		                if !confirm_password.is_empty() && password.eq(&confirm_password) {
+			                break;
+		                }
+	                }
+	                self.signup(username,&password,&confirm_password).await?;
                 }
 
                 CONNECT_TO_CLIENT => {
@@ -154,7 +230,17 @@ impl Client {
 			            println!("Invalid user_id");
 			            continue;
 		            }
-		            self.send_message(user_id).await?;
+		            let message = loop{
+			            println!("Enter message:");
+			            let mut message = String::new();
+			            std::io::stdin().read_line(&mut message)?;
+			            message = message.trim().to_string();
+			            if !message.is_empty() {
+				            break message;
+			            }
+			            println!("please enter something!");
+		            };
+		            self.send_message(user_id, &message).await?;
 	            }
 	            
 	            PRINT_MESSAGES_OPTION => {
@@ -178,24 +264,7 @@ impl Client {
 		            std::io::stdin().read_line(&mut password).expect("failed to read");
 		            let password = password.trim().to_string();
 		            
-		            let message = Messages::ChangeDetailsReq(
-			            ChangeDetailsReqMessage::new(
-				            self.token.lock().await.clone(),
-				            username,
-				            password,
-			            )
-		            );
-		            
-		            let messag = serialize_message(&message);
-		            
-		            let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
-		            stream.write_all(&messag).await?;
-		            
-		            let message  = Client::read_from_stream(&mut stream).await?;
-		            if let Messages::ChangeDetailsOk(_list) = message
-		            {
-			            println!("Details updated successfully");
-		            }
+		            self.change_details(username, password).await?;
 	            }
 	            
                 EXIT_OPTION => {
@@ -206,10 +275,34 @@ impl Client {
                 _ => println!("Invalid choice"),
             }
         }
+	        }
+        }
 		
 		self.delete_all().await?;
         Ok(())
     }
+	
+	async fn change_details(self: &Arc<Self>, username: String, password: String) -> Result<(), Error> {
+		let message = Messages::ChangeDetailsReq(
+			ChangeDetailsReqMessage::new(
+				self.token.lock().await.clone(),
+				username,
+				password,
+			)
+		);
+		
+		let messaged = serialize_message(&message);
+		
+		let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
+		stream.write_all(&messaged).await?;
+		
+		let message = Client::read_from_stream(&mut stream).await?;
+		if let Messages::ChangeDetailsOk(_list) = message
+		{
+			println!("Details updated successfully");
+		}
+		Ok(())
+	}
 	
 	pub async fn delete_all(self: &Arc<Self>) -> io::Result<()> {
 		println!("[CLEANUP] Deleting all circuits...");
@@ -242,17 +335,7 @@ impl Client {
 		Ok(())
 	}
 	
-	async fn send_message(self: &Arc<Self>, circuit_id: usize) -> Result<(), Error> {
-		let message = loop{
-			println!("Enter message:");
-			let mut message = String::new();
-			std::io::stdin().read_line(&mut message)?;
-			message = message.trim().to_string();
-			if !message.is_empty() {
-				break message;
-			}
-			println!("please enter something!");
-		};
+	async fn send_message(self: &Arc<Self>, circuit_id: usize, message:&str) -> Result<(), Error> {
 		let mut stream = {
 			let conversations = self.conversations.lock().await;
 			let address = conversations.get(&circuit_id).unwrap().clone();
@@ -260,7 +343,7 @@ impl Client {
 		};
 		let encrypted = self.encrypt_route(circuit_id,Messages::SendMsg(SendMsgMessage::new(message.to_string()))).await?;
 		stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(encrypted))))).await?;
-		self.add_message(circuit_id,message, self.username.lock().await.to_string()).await;
+		self.add_message(circuit_id,message.to_string(), self.username.lock().await.to_string()).await;
 		Ok(())
 	}
 	
@@ -972,33 +1055,7 @@ impl Client {
 		Ok(())
 	}
 	
-	async fn signup(self: &Arc<Self>) -> Result<(), Error> {
-		println!("Enter your username:");
-		let mut username = String::new();
-		std::io::stdin().read_line(&mut username)?;
-		let username = username.trim();
-		let mut password;
-		let mut confirm_password;
-		loop
-		{
-			println!("Enter your password:");
-			password = String::new();
-			std::io::stdin().read_line(&mut password)?;
-			password = password.trim().parse().unwrap();
-			if !password.is_empty() {
-				break;
-			}
-		}
-		loop
-		{
-			println!("Confirm your password:");
-			confirm_password = String::new();
-			std::io::stdin().read_line(&mut confirm_password)?;
-			confirm_password = confirm_password.trim().parse().unwrap();
-			if !confirm_password.is_empty() && password.eq(&confirm_password) {
-				break;
-			}
-		}
+	async fn signup(self: &Arc<Self>, username:&str, password:&str, confirm_password:&str) -> Result<(), Error> {
 		let final_message = self.create_signup_message(username.to_string(), password.to_string(), confirm_password.to_string());
 		let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
 		stream.write_all(&final_message).await?;
@@ -1024,15 +1081,7 @@ impl Client {
 		Ok(())
 	}
 	
-	async fn login(self: &Arc<Self>) -> Result<(), Error> {
-		println!("Enter username: ");
-		let mut username = String::new();
-		std::io::stdin().read_line(&mut username)?;
-		let username = username.trim();
-		println!("Enter password: ");
-		let mut password = String::new();
-		std::io::stdin().read_line(&mut password)?;
-		let password = password.trim();
+	async fn login(self: &Arc<Self>, username:&str, password:&str) -> Result<(), Error> {
 		
 		let final_message = self.create_login_message(username.to_string(), password.to_string()); // get the final message
 		

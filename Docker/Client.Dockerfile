@@ -20,4 +20,5 @@ RUN apt-get update && apt-get install -y lldb
 
 
 EXPOSE 38567
+EXPOSE 40000
 CMD ["./client"]
