@@ -101,7 +101,7 @@ impl Client {
 	//the handler for gui
 	async fn handle_gui(self: Arc<Self>, mut stream: TcpStream) -> io::Result<()> {
 		loop {
-			let message = Self::read_from_stream(&mut stream).await?;
+			let message = Self::read_from_stream(&mut stream).await.unwrap_or_else(|_| NotAMessage);
 			match message {
 				Messages::NotAMessage => break,
 
