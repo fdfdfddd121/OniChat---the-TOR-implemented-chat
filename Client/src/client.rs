@@ -102,10 +102,95 @@ impl Client {
 	async fn handle_gui(self: Arc<Self>, mut stream: TcpStream) -> io::Result<()> {
 		loop {
 			let message = Self::read_from_stream(&mut stream).await?;
-			if let NotAMessage = message {
-				break;
+			match message {
+				Messages::NotAMessage => break,
+
+				Messages::LoginReq(req) => {
+					*self.token.lock().await = String::new();
+
+					let result = self.login(&req.username, &req.password).await;
+
+					let response = match result {
+						Err(e) => {
+							serialize_message(&Messages::LoginDeny(
+								LoginDenyMassage::new(e.to_string())
+							))
+						}
+						Ok(()) => {
+							let token = self.token.lock().await.clone();
+							if token.is_empty() {
+								serialize_message(&Messages::LoginDeny(
+									LoginDenyMassage::new("Wrong username or password.".into())
+								))
+							} else {
+								serialize_message(&Messages::LoginOk(
+									LoginOkMassage::new(token)
+								))
+							}
+						}
+					};
+					stream.write_all(&response).await?;
+				}
+
+				Messages::SignupReq(req) => {
+					*self.token.lock().await = String::new();
+
+					let result = self.signup(
+						&req.username,
+						&req.password,
+						&req.password_confirmation
+					).await;
+
+					let response = match result {
+						Err(e) => {
+							serialize_message(&Messages::SignupDeny(
+								SignupDenyMassage::new(e.to_string())
+							))
+						}
+						Ok(()) => {
+							let token = self.token.lock().await.clone();
+							if token.is_empty() {
+								serialize_message(&Messages::SignupDeny(
+									SignupDenyMassage::new("Username already taken.".into())
+								))
+							} else {
+								serialize_message(&Messages::LoginOk(
+									LoginOkMassage::new(token)
+								))
+							}
+						}
+					};
+					stream.write_all(&response).await?;
+				}
+
+				Messages::ChangeDetailsReq(req) => {
+					let result = self.change_details(
+						req.new_username.clone(),
+						req.new_password
+					).await;
+
+					let response = match result {
+						Ok(()) => serialize_message(&Messages::ChangeDetailsOk(
+							ChangeDetailsOkMessage::new(1)
+						)),
+						Err(e) => serialize_message(&Messages::ChangeDetailsDeny(
+							ChangeDetailsDenyMessage::new(e.to_string())
+						)),
+					};
+					stream.write_all(&response).await?;
+				}
+
+				Messages::GetHiddenServices(_) => {
+					self.get_services().await?;
+					let services = self.services.lock().await.clone();
+					let response = serialize_message(&Messages::HiddenServicesList(
+						HiddenServicesListMessage::new(services)
+					));
+					stream.write_all(&response).await?;
+				}
+
+				_ => {}
 			}
-			
 		}
 		self.shutdown.notify_waiters();
 		Ok(())
@@ -121,7 +206,7 @@ impl Client {
 		});
 		{
 			let listner = TcpListener::bind("0.0.0.0:40000").await?;
-			match timeout(Duration::from_secs(10), listner.accept()).await
+			match timeout(Duration::from_secs(60), listner.accept()).await
 			{
 				Ok(Ok((socket, peer_addr))) => {
 					println!("GUI accepted connection from {}", peer_addr);
@@ -1008,26 +1093,39 @@ impl Client {
 		AES::increment_nonce(&mut last.2).expect("failed to incNONCE");
 		Ok(deserialize_message(decryption))
 	}
-	
+
 	async fn get_nodes(self: &Arc<Self>) -> Result<(), Error> {
-		let message = serialize_message(&Messages::GetNodes(GetNodesMessage::new(self.token.lock().await.clone())));
-		
-		let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
-		println!("[GET NODES] getting from server");
-		stream.write_all(&message).await?;
-		
-		let message = Client::read_from_stream(&mut stream).await.unwrap_or_else(|_e| NotAMessage);
-		println!("[GET NODES] read from server: {:?}", message);
-		if let Messages::NodesList(list) = message
-		{
-			println!("--- Nodes list ---");
-			{
-				let mut nodes = self.nodes.lock().await;
-				*nodes = list.nodes.clone();
+		for attempt in 1..=10 {
+			let message = serialize_message(&Messages::GetNodes(
+				GetNodesMessage::new(self.token.lock().await.clone())
+			));
+
+			let mut stream = TcpStream::connect(SERVER_ADDRESS).await?;
+			println!("[GET NODES] getting from server (attempt {})", attempt);
+			stream.write_all(&message).await?;
+
+			let message = Client::read_from_stream(&mut stream)
+				.await
+				.unwrap_or_else(|_e| NotAMessage);
+			println!("[GET NODES] read from server: {:?}", message);
+
+			if let Messages::NodesList(list) = message {
+				if !list.nodes.is_empty() {
+					println!("--- Nodes list ---");
+					{
+						let mut nodes = self.nodes.lock().await;
+						*nodes = list.nodes.clone();
+					}
+					self.print_nodes().await;
+					return Ok(());
+				}
 			}
-			self.print_nodes().await;
+
+			println!("[GET NODES] no nodes yet, waiting 2 seconds...");
+			tokio::time::sleep(Duration::from_secs(2)).await;
 		}
-		Ok(())
+
+		Err(Error::new(ErrorKind::Other, "failed to get nodes after 10 attempts"))
 	}
 	async fn get_services(self: &Arc<Self>) -> Result<(), Error> {
 		let message = serialize_message(&GetHiddenServices(GetHiddenServicesMessage::new(self.token.lock().await.clone())));
