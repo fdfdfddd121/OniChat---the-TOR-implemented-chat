@@ -1,8 +1,14 @@
-use num_bigint::{BigUint, BigInt, ToBigInt};
-use num_traits::{One, Zero, FromPrimitive};
-use std::ops::{Shl, Shr};
-use rand::{Rng};
+use num_bigint::{BigInt, BigUint, ToBigInt};
+use num_traits::{One, Zero};
 use rand::rngs::OsRng;
+use rand::Rng;
+use sha2::{Digest, Sha256};
+use std::ops::Shr;
+
+trait RSAkey {
+	fn getK(&self) -> BigUint;
+	fn getN(&self) -> BigUint;
+}
 
 #[derive(Debug, Clone)]
 pub struct PublicKey
@@ -23,6 +29,23 @@ pub struct KeyPair
 {
     pub public: PublicKey,
     pub private: PrivateKey,
+}
+
+impl RSAkey for PrivateKey {
+	fn getK(&self) -> BigUint {
+		self.d.clone()
+	}
+	fn getN(&self) -> BigUint {
+		self.n.clone()
+	}
+}
+impl RSAkey for PublicKey {
+	fn getK(&self) -> BigUint {
+		self.e.clone()
+	}
+	fn getN(&self) -> BigUint {
+		self.n.clone()
+	}
 }
 
 fn gcd(a: &BigUint, b: &BigUint) -> BigUint
@@ -83,8 +106,8 @@ fn mod_pow(mut base: BigUint, mut exp: BigUint, modu: &BigUint) -> BigUint
 
 pub fn generate_keypair() -> KeyPair
 {
-    let p = generate_random_prime(128);
-    let q = generate_random_prime(128);
+    let p = generate_random_prime(1024);
+    let q = generate_random_prime(1024);
 
     let n = &p * &q;
     let phi = (&p - BigUint::one()) * (&q - BigUint::one());
@@ -98,10 +121,26 @@ pub fn generate_keypair() -> KeyPair
         private: PrivateKey { n, d },
     }
 }
+
+
 //can turn into one cause of symmetry
-pub fn encrypt_decrypt_certificate(message: &BigUint, public_key: &PublicKey) -> BigUint
+pub fn encrypt_decrypt_certificate<Key: RSAkey>(message: &BigUint, key: &Key) -> BigUint
 {
-    mod_pow(message.clone(), public_key.e.clone(), &public_key.n)
+    mod_pow(message.clone(), key.getK(), &key.getN())
+}
+
+pub fn verify_certificate(message: &Vec<u8>, key: PublicKey, certificate: &BigUint) -> bool
+{
+	let raw_cert = encrypt_decrypt_certificate(certificate, &key);
+	let mut hasher = Sha256::new();
+	Digest::update(&mut hasher, message);
+	let digest = hasher.finalize().as_slice().to_vec();
+	println!("VERIFY HASH: {:?}", digest);
+	let num_digest = BigUint::from_bytes_be(&digest);
+	println!("DIGEST NUM: {}", num_digest);
+	println!("MODULUS: {}", key.n);
+	println!("DIGEST >= MODULUS? {}", num_digest >= key.n);
+	raw_cert == num_digest
 }
 
 fn random_biguint(bits: usize) -> BigUint
@@ -170,12 +209,12 @@ fn is_probable_prime(n: &BigUint, k: u32) -> bool
     true
 }
 
-pub fn generate_random_prime(bits: usize) -> BigUint
+ fn generate_random_prime(bits: usize) -> BigUint
 {
     loop
     {
         let candidate = random_biguint(bits);
-        if is_probable_prime(&candidate, 10)
+        if is_probable_prime(&candidate, 40)
         {
             return candidate;
         }

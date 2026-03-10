@@ -1,21 +1,18 @@
-use crate::session::Session;
 use crate::database::Database;
+use crate::session::Session;
 use helpers::messageSIR_DESIR::Messages::CheckNode;
 use helpers::messageSIR_DESIR::*;
-use rand::{Rng, RngExt};
+use rand::Rng;
 use sha2::Digest;
+use std::collections::HashMap;
 use std::io;
-use std::net::Shutdown;
 use std::sync::Arc;
-use std::thread::sleep;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net;
 use tokio::net::TcpStream;
 use tokio::spawn;
-use tokio::sync::{Mutex, Notify};
-use std::collections::HashMap;
-use rand::distr::Alphanumeric;
+use tokio::sync::Mutex;
 
 const ADDRESS: &str = "0.0.0.0:38550";
 
@@ -66,20 +63,23 @@ impl Server {
 	//handles the conversation with the other side
 	async fn handle_connection(&self, mut conn: TcpStream) -> io::Result<()> {
 		const SIZE: usize = size_of::<usize>();
-		let mut buffer = vec![0u8; SIZE];
-		conn.read_exact(&mut buffer).await?;
-		let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
-		if message_size <= 1 << 30usize { //check if message is from protocol
-			buffer = vec![0u8; message_size];
-		} else {
-			buffer = vec![0u8; 2048];
-		}
 		loop {
-			let size = conn.read(&mut buffer).await?;
+			let mut buffer = vec![0u8; SIZE];
+			if conn.read_exact(&mut buffer).await.is_err() {
+				break;
+			}
+			let message_size = usize::from_be_bytes(buffer.try_into().unwrap());
+			if message_size <= 1 << 30usize { //check if message is from protocol
+				buffer = vec![0u8; message_size];
+			} else {
+				buffer = vec![0u8; 2048];
+			}
+			let size = conn.read_exact(&mut buffer).await?;
 			if size == 0 {
 				break;
 			}
 			let message = deserialize_message(buffer.clone());
+			
 			if let Messages::LoginReq(login) = message {
 				let username = login.username;
 				let password = login.password;
@@ -109,7 +109,10 @@ impl Server {
 						let database = self.database.clone();
 						let session = Session::new(token.clone(), username.clone(), 10 * 60);
 						self.sessions.lock().await.insert(token.clone(), session);
-						database.set_token(&username, &token);
+						let token_clone = token.clone();
+						let check = tokio::task::spawn_blocking( move || {
+							database.set_token(&username, &token_clone)
+						}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 						let message = Messages::LoginOk(LoginOkMassage { token: token.clone() });
 						let serialized_message = serialize_message(&message);
 						conn.write_all(&serialized_message).await?;
@@ -146,7 +149,6 @@ impl Server {
 							.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 					println!("user already exists: {:?}", check);
 					if !check {
-						// FIX: Generate salt and hash in spawn_blocking to avoid Rc<UnsafeCell> Send issue
 						let password_clone = password.clone();
 						let (hashed_hex, salt_hex) = tokio::task::spawn_blocking(move || {
 							let mut rng = rand::rng();
@@ -205,8 +207,10 @@ impl Server {
 				let database = self.database.clone();
 				let address = add_node.address.clone();
 				let node_type = add_node.node_type.clone();
+				let e = add_node.public_key.e.clone();
+				let n = add_node.public_key.n.clone();
 				let check = tokio::task::spawn_blocking(move || {
-					database.add_node(&address[..], &node_type[..])
+					database.add_node(&address[..], &node_type[..],e,n)
 				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
 				if !check {
 					let message = Messages::NodeFail(NodeFailMessage::new("failed to add node".to_string()));
@@ -258,6 +262,76 @@ impl Server {
 
 				let response = Messages::NodesList(NodesListMessage::new(addresses));
 
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::AddHiddenService(add_hidden_service) = message {
+				let database = self.database.clone();
+				let address = add_hidden_service.address.clone();
+				let username = add_hidden_service.username.clone();
+				let circ_id = add_hidden_service.circ_id.clone();
+				let check = tokio::task::spawn_blocking(move || {
+					database.add_service(&address, circ_id, &username)
+				}).await.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("AddError: {e}")))?.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				let status = if check {1} else {0};
+				let response = Messages::OkHiddenService(OkHiddenServiceMessage::new(status, 0));
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::GetHiddenServices (get_hidden_services) = message{
+				let token = get_hidden_services.token;
+				
+				let mut sessions = self.sessions.lock().await;
+				
+				
+				let session = match sessions.get_mut(&token)
+				{
+					
+					Some(session) => {
+						if session.is_expired()
+						{
+							let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2, 0));
+							conn.write_all(&serialize_message(&msg)).await?;
+							return Ok(());
+						}
+						session
+					}
+					None => {
+						let msg = Messages::OkHiddenService(OkHiddenServiceMessage::new(2, 0));
+						conn.write_all(&serialize_message(&msg)).await?;
+						return Ok(());
+					}
+				};
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("last activity: {} seconds ago", elapsed);
+				
+				session.refresh();
+				let elapsed = session.last_activity.elapsed().as_secs();
+				println!("ref time {:?}",elapsed);
+				
+				drop(sessions);
+				
+				let database = self.database.clone();
+				let services = tokio::task::spawn_blocking(move || { database.get_services() })
+					.await
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("JoinError: {e}")))?
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				
+				let service: Vec<HService> = services.into_iter().map(|(serv, _)| serv).collect();
+				
+				let response = Messages::HiddenServicesList(HiddenServicesListMessage::new(service));
+				
+				conn.write_all(&serialize_message(&response)).await?;
+			}
+			else if let Messages::RemoveHiddenService(remove_hidden_service) = message {
+				let database = self.database.clone();
+				let circ_id = remove_hidden_service.circ_id.clone();
+				let username = remove_hidden_service.username.clone();
+				let check = tokio::task::spawn_blocking(move || {
+					database.remove_service(circ_id, &username)
+				}).await
+				  .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("RemoveError: {e}")))?
+					.map_err(|e| io::Error::new(io::ErrorKind::Other, format!("SQLite error: {e}")))?;
+				let status = if check {1} else {0};
+				let response = Messages::OkRemoveService(OkRemoveServiceMessage::new(status, 0));
 				conn.write_all(&serialize_message(&response)).await?;
 			}
 
@@ -432,7 +506,8 @@ impl Server {
 						let reply = timeout(Duration::from_secs(10), conn.read(&mut buf)).await;
 						match reply {
 							Ok(Ok(size)) => {
-								if let Messages::NodeAlive(alive) = deserialize_message(buf[8..size].to_vec()) {
+								let header_size = size_of::<usize>();
+								if let Messages::NodeAlive(alive) = deserialize_message(buf[header_size..size].to_vec()) {
 									if alive.pong == id {
 										println!("node answered");
 										continue;

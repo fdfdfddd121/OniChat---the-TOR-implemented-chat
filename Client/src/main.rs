@@ -1,15 +1,12 @@
 mod client;
-mod gui;
 
-use eframe::egui;
-
-fn main() -> eframe::Result<()> {
-    let client = client::Client::new(); // או כל דרך לאתחל את ה-client שלך
-
-    let options = eframe::NativeOptions::default();
-    eframe::run_native(
-        "OniChat GUI",
-        options,
-        Box::new(|_cc| Box::new(gui::MyApp { client })),
-    )
+use std::sync::Arc;
+use client::Client;
+//runs the client
+#[tokio::main]
+async fn main() {
+    let client = Client::new();
+    if let Err(e) = Arc::new(client).start().await {
+        eprintln!("Error: {:?}", e);
+    }
 }
