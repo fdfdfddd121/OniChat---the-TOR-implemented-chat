@@ -217,6 +217,7 @@ impl Client {
 	        println!("6. Change User Details");
 	        println!("7. Exit");
 	        println!("Enter your choice:");
+
 	        
 	        select! {
 		        _ = self.shutdown.notified() =>
