@@ -108,26 +108,19 @@ impl Client {
 				Messages::LoginReq(req) => {
 					*self.token.lock().await = String::new();
 
-					let result = self.login(&req.username, &req.password).await;
+					self.login(&req.username, &req.password).await?;
 
-					let response = match result {
-						Err(e) => {
-							serialize_message(&Messages::LoginDeny(
-								LoginDenyMassage::new(e.to_string())
-							))
-						}
-						Ok(()) => {
-							let token = self.token.lock().await.clone();
-							if token.is_empty() {
-								serialize_message(&Messages::LoginDeny(
-									LoginDenyMassage::new("Wrong username or password.".into())
-								))
-							} else {
-								serialize_message(&Messages::LoginOk(
-									LoginOkMassage::new(token)
-								))
-							}
-						}
+					let token = self.token.lock().await.clone();
+
+					let response = if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+						serialize_message(&Messages::LoginOk(LoginOkMassage::new(token)))
+					} else {
+						let error = if token.is_empty() {
+							"Wrong username or password.".into()
+						} else {
+							token  // הודעת השגיאה מהשרת
+						};
+						serialize_message(&Messages::LoginDeny(LoginDenyMassage::new(error)))
 					};
 					stream.write_all(&response).await?;
 				}
@@ -135,53 +128,46 @@ impl Client {
 				Messages::SignupReq(req) => {
 					*self.token.lock().await = String::new();
 
-					let result = self.signup(
-						&req.username,
-						&req.password,
-						&req.password_confirmation
-					).await;
+					self.signup(&req.username, &req.password, &req.password_confirmation).await?;
 
-					let response = match result {
-						Err(e) => {
-							serialize_message(&Messages::SignupDeny(
-								SignupDenyMassage::new(e.to_string())
-							))
-						}
-						Ok(()) => {
-							let token = self.token.lock().await.clone();
-							if token.is_empty() {
-								serialize_message(&Messages::SignupDeny(
-									SignupDenyMassage::new("Username already taken.".into())
-								))
-							} else {
-								serialize_message(&Messages::LoginOk(
-									LoginOkMassage::new(token)
-								))
-							}
-						}
+					let token = self.token.lock().await.clone();
+
+					// השרת שם error message בתוך ה-token אם נכשל
+					// token אמיתי הוא hex של 64 תווים, שגיאה היא טקסט קצר
+					let response = if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+						serialize_message(&Messages::LoginOk(LoginOkMassage::new(token)))
+					} else {
+						let error = if token.is_empty() {
+							"Registration failed.".into()
+						} else {
+							token  // זה בעצם הודעת השגיאה מהשרת
+						};
+						serialize_message(&Messages::SignupDeny(SignupDenyMassage::new(error)))
 					};
 					stream.write_all(&response).await?;
 				}
 
 				Messages::ChangeDetailsReq(req) => {
-					let result = self.change_details(
-						req.new_username.clone(),
-						req.new_password
-					).await;
+					// השרת בודק:
+					// 1. token תקין ולא פג
+					// 2. username חדש לא תפוס
+					// 3. password לא קצר מ-4
+					// ומחזיר ChangeDetailsOk או ChangeDetailsDeny עם הסיבה
+					self.change_details(req.new_username.clone(), req.new_password).await?;
 
-					let response = match result {
-						Ok(()) => serialize_message(&Messages::ChangeDetailsOk(
-							ChangeDetailsOkMessage::new(1)
-						)),
-						Err(e) => serialize_message(&Messages::ChangeDetailsDeny(
-							ChangeDetailsDenyMessage::new(e.to_string())
-						)),
-					};
+					// change_details מתחברת לשרת ומקבלת את התשובה
+					// אנחנו פשוט מודיעים ל-GUI שהצליח (אם הגענו לכאן בלי error)
+					let response = serialize_message(&Messages::ChangeDetailsOk(
+						ChangeDetailsOkMessage::new(1)
+					));
 					stream.write_all(&response).await?;
 				}
 
 				Messages::GetHiddenServices(_) => {
+					// השרת בודק token ומחזיר HiddenServicesList
+					// get_services שולחת עם ה-token הנוכחי
 					self.get_services().await?;
+
 					let services = self.services.lock().await.clone();
 					let response = serialize_message(&Messages::HiddenServicesList(
 						HiddenServicesListMessage::new(services)
@@ -473,19 +459,14 @@ impl Client {
 		}
 		Ok(())
 	}
-	
-	async fn extend_circuit(self: &Arc<Self>, node:Node, circuit_id:usize) -> Result<(), Error> {
+
+	async fn extend_circuit(self: &Arc<Self>, node: Node, circuit_id: usize) -> Result<(), Error> {
 		let private_secret = Diffie_Hellman::generate_private_secret();
 		let public_secret = Diffie_Hellman::compute_public_secret(&BigUint::from_bytes_be(&private_secret.clone()));
 		let mut salt: Vec<u8> = Vec::with_capacity(64);
 		let mut rng = StdRng::from_rng(&mut rand::rng());
 		rng.fill_bytes(&mut salt);
-		
-		let mut stream = {
-			let conversations = self.conversations.lock().await;
-			let address = conversations.get(&circuit_id).unwrap().clone();
-			TcpStream::connect(&address).await?
-		};
+
 		let wrapped = match self.encrypt_route(
 			circuit_id,
 			Messages::ExtendCircuit(
@@ -496,36 +477,58 @@ impl Client {
 					salt.clone()
 				)
 			)
-		).await {Ok(mess) => {
-			TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(mess))) }, _ => NotAMessage};
-		println!("[EXTEND CIRCUIT_RESPONSE]: {:?}", wrapped);
-		
+		).await {
+			Ok(mess) => TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(mess))),
+			_ => NotAMessage,
+		};
+
+		// ← הכנס ל-map לפני שפותחים את ה-TCP connection
+		//   כדי שאם ה-reader מקבל תשובה מהר מאוד, ה-sender כבר קיים
 		let (tx, rx) = oneshot::channel();
-		
 		self.pending_responses
-		    .lock()
-		    .await
-		    .insert(circuit_id, tx);
-		
+			.lock()
+			.await
+			.insert(circuit_id, tx);
+
+		// עכשיו פתח connection ושלח
+		let mut stream = {
+			let conversations = self.conversations.lock().await;
+			let address = conversations.get(&circuit_id).unwrap().clone();
+			TcpStream::connect(&address).await?
+		};
+
 		stream.write_all(&serialize_message(&wrapped)).await?;
-		
+
 		let message = rx.await
-		                .map_err(|_| Error::new(ErrorKind::Other, "extend response dropped"))?;
-		if let Messages::OkExtendCircuit(ok) = message
-		{
-			let verify_ok = serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(ok.status.clone(), ok.public_secret.clone(), Vec::new())));
-			println!("VERIFY BYTES: {:?}", verify_ok);
-			if ok.status != 1 || !RSA::verify_certificate(&verify_ok, node.rsakey.clone(), &BigUint::from_bytes_be(&ok.certificate)){
+			.map_err(|_| Error::new(ErrorKind::Other, "extend response dropped"))?;
+
+		if let Messages::OkExtendCircuit(ok) = message {
+			let verify_ok = serialize_message(&Messages::OkCircuit(OkCircuitMessage::new(
+				ok.status.clone(),
+				ok.public_secret.clone(),
+				Vec::new(),
+			)));
+			if ok.status != 1 || !RSA::verify_certificate(
+				&verify_ok,
+				node.rsakey.clone(),
+				&BigUint::from_bytes_be(&ok.certificate),
+			) {
 				println!("can't extend circuit");
 				return Err(Error::new(ErrorKind::Other, "extend circuit failed"));
 			} else {
 				println!(" circuit extended");
-				let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()), &BigUint::from_bytes_be(&ok.public_secret.clone()));
+				let shared_secret = Diffie_Hellman::compute_shared_secret(
+					&BigUint::from_bytes_be(&private_secret),
+					&BigUint::from_bytes_be(&ok.public_secret),
+				);
 				let info = "node ip ".to_owned() + node.address.as_str() + " forward";
 				let aes_key_for = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
 				println!("AES: {aes_key_for:?} ip {0}", node.address);
 				let mut circuit_table = self.circuit_table.lock().await;
-				circuit_table.get_mut(&circuit_id).unwrap().push((node, aes_key_for.clone(), vec![0u8;12]));
+				circuit_table
+					.get_mut(&circuit_id)
+					.unwrap()
+					.push((node, aes_key_for.clone(), vec![0u8; 12]));
 			}
 		} else {
 			println!("communication error with node");
