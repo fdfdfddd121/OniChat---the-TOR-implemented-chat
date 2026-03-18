@@ -14,12 +14,7 @@ use tokio::{
     net::TcpStream,
     sync::mpsc,
 };
-use helpers::messageSIR_DESIR::{
-    serialize_message, deserialize_message,
-    Messages,
-    LoginReqMassage, SignupReqMassage, ChangeDetailsReqMessage,
-    GetHiddenServicesMessage,
-};
+use helpers::messageSIR_DESIR::{serialize_message, deserialize_message, Messages, LoginReqMassage, SignupReqMassage, ChangeDetailsReqMessage, GetHiddenServicesMessage, ConnectToMessage};
 
 pub const CLIENT_ADDR: &str = "127.0.0.1:40000";
 
@@ -80,12 +75,11 @@ pub fn spawn(
 
     tokio::spawn(async move {
         // ── Connect ──────────────────────────────────────────────────────────
-        let stream = match TcpStream::connect(&addr).await {
-            Ok(s)  => { let _ = evt_tx.send(GuiEvent::Connected); s }
-            Err(e) => {
-                let _ = evt_tx.send(GuiEvent::ConnectionFailed(e.to_string()));
-                return;
-            }
+        let stream = loop {
+	        match TcpStream::connect(&addr).await {
+	            Ok(s)  => { let _ = evt_tx.send(GuiEvent::Connected); break s; }
+	            Err(e) => { let _ = evt_tx.send(GuiEvent::ConnectionFailed(e.to_string())); }
+	        }
         };
 
         let (mut reader, mut writer) = stream.into_split();
@@ -161,6 +155,11 @@ fn cmd_to_message(cmd: GuiCmd) -> Option<Messages> {
             Some(Messages::GetHiddenServices(GetHiddenServicesMessage {
                 token: String::new(),
             })),
+	    
+	    GuiCmd::ConnectTo { service_index} =>
+	        Some(Messages::ConnectTo(ConnectToMessage {
+		        serv_idx: service_index
+	        })),
 
         _ => None,
     }
@@ -203,6 +202,12 @@ fn message_to_event(msg: Messages) -> Option<GuiEvent> {
                 .collect();
             Some(GuiEvent::ServicesList(services))
         }
+	    
+	    Messages::Connected(m) => {
+		    Some(GuiEvent::ConnectOk {
+			    circuit_id:m.circ_id, peer:m.username
+		    })
+	    }
 
         Messages::SendMsg(m) => {
             // Incoming message from a peer via the circuit

@@ -43,6 +43,8 @@ pub mod message_codes
 	pub const CHANGE_DETAILS_REQ: u8 = 35;
 	pub const CHANGE_DETAILS_OK: u8 = 36;
 	pub const CHANGE_DETAILS_DENY: u8 = 37;
+	pub const CONNECT_TO: u8 = 38;
+	pub const CONNECTED: u8 = 39;
 }
 
 #[derive(Debug)]
@@ -86,6 +88,31 @@ pub enum Messages
 	ChangeDetailsReq(ChangeDetailsReqMessage),
 	ChangeDetailsOk(ChangeDetailsOkMessage),
 	ChangeDetailsDeny(ChangeDetailsDenyMessage),
+	ConnectTo(ConnectToMessage),
+	Connected(ConnectedMessage),
+}
+
+#[derive(Debug)]
+pub struct ConnectedMessage {
+	pub circ_id: usize,
+	pub username: String,
+}
+
+impl ConnectedMessage {
+	pub fn new(circ_id: usize, username: String) -> ConnectedMessage {
+		ConnectedMessage{circ_id, username}
+	}
+}
+
+#[derive(Debug)]
+pub struct ConnectToMessage {
+	pub serv_idx: usize
+}
+
+impl ConnectToMessage {
+	pub fn new(serv_idx: usize) -> ConnectToMessage {
+		ConnectToMessage { serv_idx }
+	}
 }
 
 #[derive(Debug)]
@@ -865,6 +892,22 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 				ChangeDetailsDenyMessage::new(error_msg)
 			)
 		},
+		
+		message_codes::CONNECT_TO => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 1);
+			let serv_idx = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			Messages::ConnectTo(ConnectToMessage::new(serv_idx))
+		},
+		
+		message_codes::CONNECTED => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 2);
+			let circ_id = usize::from_be_bytes(fields[0].clone().try_into().unwrap());
+			let username = String::from_utf8(fields[1].clone()).unwrap_or_default();
+			Messages::Connected(ConnectedMessage::new(circ_id, username))
+		},
+		
 		_ => {
 			Messages::NotAMessage
 		}
@@ -1010,7 +1053,13 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::EncryptedPacket(_) => {
 			message_codes::ENCRYPTED_PACKET
-		}
+		},
+		Messages::ConnectTo(_) => {
+			message_codes::CONNECT_TO
+		},
+		Messages::Connected(_) => {
+			message_codes::CONNECTED
+		},
 	};
 	serialized.push(header_code);
 	match message {
@@ -1161,6 +1210,12 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::ChangeDetailsDeny(message_spec) => {
 			serialized.extend_from_slice(message_spec.error.as_bytes());
 		},
+		Messages::ConnectTo(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.serv_idx.to_be_bytes().as_ref()]);
+		},
+		Messages::Connected(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(), message_spec.username.as_ref()]);
+		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();
 	serialized.splice(0..0, size.iter().cloned());

@@ -187,7 +187,10 @@ impl Node {
 		
 		let circuit_end = {
 			let circuits = self.circuits.lock().await;
-			circuits.get(&(tor.circ_id, connection_id)).unwrap().is_none()
+			circuits
+				.get(&(tor.circ_id, connection_id))
+				.map(|v| v.is_none())
+				.unwrap_or(true) // or false depending on your logic
 		};
 		
 		match message {
@@ -279,7 +282,10 @@ impl Node {
 		let circuit_id = tor.circ_id;
 		let circuit_end = {
 			let circuits = self.circuits.lock().await;
-			circuits.get(&(circuit_id, connection_id)).unwrap().is_none()
+			circuits
+				.get(&(circuit_id, connection_id))
+				.map(|v| v.is_none())
+				.unwrap_or(true) // or false depending on your logic
 		};
 		if circuit_end {
 			{
@@ -537,7 +543,10 @@ impl Node {
 		let circuit_id = delete.circ_id;
 		let circuit_end = {
 			let circuits = self.circuits.lock().await;
-			circuits.get(&(circuit_id, *connection_id)).unwrap().is_none()
+			circuits
+				.get(&(circuit_id, *connection_id))
+				.map(|v| v.is_none())
+				.unwrap_or(true) // or false depending on your logic
 		};
 		if circuit_end {
 			{

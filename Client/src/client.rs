@@ -14,6 +14,7 @@ use std::time::Duration;
 use chrono::{DateTime, Local};
 use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::select;
 use tokio::sync::{oneshot, Mutex, Notify};
 use tokio::time::timeout;
@@ -52,6 +53,8 @@ pub struct Client {
 	username: Arc<Mutex<String>>,
 	token: Arc<Mutex<String>>,
 	shutdown: Arc<Notify>,
+	gui_reader: Arc<Mutex<Option<OwnedReadHalf>>>,
+	gui_writer: Arc<Mutex<Option<OwnedWriteHalf>>>,
 }
 
 
@@ -66,7 +69,7 @@ const CHANGE_DETAILS_OPTION: u8 = EXIT_OPTION - 1;
 const EXIT_OPTION: u8 = 7;
 
 fn get_listen_address() -> String {
-	let port = std::env::var("LISTEN_PORT").unwrap_or("38420".into());
+	let port = std::env::var("LISTEN_PORT").unwrap_or("40000".into());
 	format!("0.0.0.0:{}", port)
 }
 
@@ -85,6 +88,8 @@ impl Client {
 			username: Arc::new(Mutex::new(String::new())),
 			token: Arc::new(Mutex::new(String::new())),
 			shutdown: Arc::new(Notify::new()),
+			gui_reader: Arc::new(Mutex::new(None)),
+			gui_writer: Arc::new(Mutex::new(None)),
 		}
 	}
 
@@ -104,11 +109,17 @@ impl Client {
 	}
 
 	//the handler for gui
-	async fn handle_gui(self: Arc<Self>, mut stream: TcpStream) -> io::Result<()> {
+	async fn handle_gui(self: Arc<Self>) -> io::Result<()> {
+		let mut reader = {
+			let mut guard = self.gui_reader.lock().await;
+			guard.take().expect("GUI reader already taken")
+		};
 		loop {
-			let message = Self::read_from_stream(&mut stream).await.unwrap_or_else(|_| NotAMessage);
+			let message = {
+				Self::read_from_reader(&mut reader).await.unwrap_or_else(|_| NotAMessage)
+			};
 			match message {
-				Messages::NotAMessage => break,
+				NotAMessage => break,
 
 				Messages::LoginReq(req) => {
 					*self.token.lock().await = String::new();
@@ -127,7 +138,11 @@ impl Client {
 						};
 						serialize_message(&Messages::LoginDeny(LoginDenyMassage::new(error)))
 					};
-					stream.write_all(&response).await?;
+					{
+						let mut guard = self.gui_writer.lock().await;
+						let stream = guard.as_mut().unwrap();
+						stream.write_all(&response).await?;
+					};
 				}
 
 				Messages::SignupReq(req) => {
@@ -147,7 +162,11 @@ impl Client {
 						};
 						serialize_message(&Messages::SignupDeny(SignupDenyMassage::new(error)))
 					};
-					stream.write_all(&response).await?;
+					{
+						let mut guard = self.gui_writer.lock().await;
+						let stream = guard.as_mut().unwrap();
+						stream.write_all(&response).await?;
+					};
 				}
 
 				Messages::ChangeDetailsReq(req) => {
@@ -165,18 +184,35 @@ impl Client {
 							))
 						}
 					};
-
-					stream.write_all(&response).await?;
+					
+					{
+						let mut guard = self.gui_writer.lock().await;
+						let stream = guard.as_mut().unwrap();
+						stream.write_all(&response).await?;
+					};
 				}
 
-				Messages::GetHiddenServices(_) => {
+				GetHiddenServices(_) => {
 					self.get_services().await?;
 
 					let services = self.services.lock().await.clone();
 					let response = serialize_message(&Messages::HiddenServicesList(
 						HiddenServicesListMessage::new(services)
 					));
-					stream.write_all(&response).await?;
+					{
+						let mut guard = self.gui_writer.lock().await;
+						let stream = guard.as_mut().unwrap();
+						stream.write_all(&response).await?;
+					};
+				}
+				
+				Messages::ConnectTo(connect_to) => {
+					let service = {
+						let services = self.services.lock().await;
+						services[connect_to.serv_idx].clone()
+					};
+					println!("service chose {:?}", service);
+					self.build_circuit(service).await?;
 				}
 
 				_ => {}
@@ -191,19 +227,25 @@ impl Client {
 		tokio::spawn({
 			let client = Arc::clone(&self);
 			async move {
-				let addr = get_listen_address();
+				let addr = LISTEN_ADDRESS;
 				client.start_listener(&addr).await.expect("failed in listener");
 			}
 		});
 		{
-			let listner = TcpListener::bind("0.0.0.0:40000").await?;
-			match timeout(Duration::from_secs(60), listner.accept()).await
+			let listener = TcpListener::bind(get_listen_address()).await?;
+			match timeout(Duration::from_secs(60), listener.accept()).await
 			{
 				Ok(Ok((socket, peer_addr))) => {
 					println!("GUI accepted connection from {}", peer_addr);
+					{
+						let (read_half, write_half) = socket.into_split();
+						
+						self.gui_reader.lock().await.replace(read_half);
+						self.gui_writer.lock().await.replace(write_half);
+					}
 					let gui_client = Arc::clone(&self);
 					tokio::spawn(async move {
-						gui_client.handle_gui(socket).await.expect("failed to handle");
+						gui_client.handle_gui().await.expect("failed to handle");
 					});
 				}
 				_ => {
@@ -236,7 +278,7 @@ impl Client {
 			        choice
 		        }) => {
 
-            let choice: u8 = result.unwrap().trim().parse().unwrap_or(0);
+            let choice: u8 = result?.trim().parse().unwrap_or(0);
 
             match choice {
                 LOGIN_OPTION => {
@@ -581,6 +623,7 @@ impl Client {
 	}
 
 	async fn build_circuit(self: &Arc<Self>, service:HService) -> Result<(), Error>{
+		self.get_nodes().await?;
 		println!("[BUILD] acquiring nodes lock");
 		let end = self.get_rand_end().await;
 		println!("[BUILD] nodes lock acquired");
@@ -674,7 +717,24 @@ impl Client {
 					let aes = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
 					println!("aes E2ee {:?}", aes);
 					self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().push((Node::new(service.username.to_string(), String::new(), PublicKey { e: BigUint::new(Vec::new()), n: BigUint::new(Vec::new()) }), aes.clone(), vec![0u8; 12]));
-					self.messages.lock().await.insert(service.username,Vec::new());
+					self.messages.lock().await.insert(service.username.to_string(),Vec::new());
+					{
+						println!("got to gui");
+						
+						let mut guard = self.gui_writer.lock().await;
+						
+						if let Some(gui_stream) = guard.as_mut() {
+							gui_stream.write_all(
+								&serialize_message(
+									&Messages::Connected(
+										ConnectedMessage::new(circuit_id, service.username.to_string())
+									)
+								)
+							).await?;
+						}
+						
+						println!("finished gui ok");
+					}
 				}
 			}
 			else {
@@ -982,16 +1042,38 @@ impl Client {
 						serialize_message(&Messages::OkE2EE(OkE2EEMessage::new(public_secret.clone())))[size_of::<usize>()..].to_owned(),
 						service.circuit_id))
 				).await?;
-				service_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(service_id, Box::from(encrypted))))).await?;
 				self.conversations.lock().await.insert(service_id, service_stream.peer_addr()?.to_string());
 				let shared_secret = Diffie_Hellman::compute_shared_secret(&BigUint::from_bytes_be(&private_secret.clone()), &BigUint::from_bytes_be(&e2ee.public_secret.clone()));
 				let info = "E2EE ".to_owned() + &service.username + " " + &self.username.lock().await.clone();
 				let aes_key = AES::HKDF(&shared_secret, &salt, info.into_bytes().as_ref(), KEY_BYTES);
 				println!("[LINK] made aes key: {:?}", aes_key);
 				self.circuit_table.lock().await.get_mut(&circuit_id).unwrap().push((Node::new(service.username.to_string(), String::new(), PublicKey{e:BigUint::new(Vec::new()),n:BigUint::new(Vec::new())}), aes_key.clone(),vec![0u8;12]));
-				self.messages.lock().await.insert(service.username,Vec::new());
-				self.delete_circuit(service_id).await?;
-				return Ok(());
+				self.messages.lock().await.insert(service.username.to_string(),Vec::new());
+				println!("got to gui");
+				
+				{
+					let mut guard = self.gui_writer.lock().await;
+					
+					if let Some(gui_stream) = guard.as_mut() {
+						gui_stream.write_all(
+							&serialize_message(
+								&Messages::Connected(
+									ConnectedMessage::new(circuit_id, service.username.to_string())
+								)
+							)
+						).await?;
+					}
+				}
+				
+				println!("finished gui ok");
+			service_stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(service_id, Box::from(encrypted))))).await?;
+				tokio::spawn({
+					let this = self.clone();
+					async move {
+						tokio::time::sleep(Duration::from_secs(5)).await;
+						let _ = this.delete_circuit(service_id).await;
+					}
+				});				return Ok(());
 			}
 			self.delete_circuit(circuit_id).await?;
 		}
@@ -1370,6 +1452,22 @@ impl Client {
 			println!();
 			i += 1;
 		}
+	}
+	
+	pub async fn read_from_reader(reader: &mut OwnedReadHalf) -> Result<Messages, Error> {
+		let mut buffer = vec![0u8; size_of::<usize>()];
+		
+		if let Err(e) = reader.read_exact(&mut buffer).await {
+			return Err(e);
+		}
+		
+		let size = usize::from_be_bytes(buffer.clone().try_into().unwrap());
+		
+		buffer.resize(size, 0);
+		
+		reader.read_exact(&mut buffer).await?;
+		
+		Ok(deserialize_message(buffer))
 	}
 
 	pub async fn read_from_stream(stream: &mut TcpStream) -> Result<Messages, Error> {
