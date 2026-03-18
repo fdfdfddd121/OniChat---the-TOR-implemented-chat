@@ -45,6 +45,7 @@ pub mod message_codes
 	pub const CHANGE_DETAILS_DENY: u8 = 37;
 	pub const CONNECT_TO: u8 = 38;
 	pub const CONNECTED: u8 = 39;
+	pub const GUI_MSG: u8 = 40;
 }
 
 #[derive(Debug)]
@@ -90,6 +91,19 @@ pub enum Messages
 	ChangeDetailsDeny(ChangeDetailsDenyMessage),
 	ConnectTo(ConnectToMessage),
 	Connected(ConnectedMessage),
+	GuiMsg(GuiMsgMassage),
+}
+
+#[derive(Debug)]
+pub struct GuiMsgMassage {
+	pub message: String,
+	pub circ_id: usize,
+	pub username: String,
+}
+impl GuiMsgMassage {
+	pub fn new(message: String, circ_id: usize, username: String) -> GuiMsgMassage {
+		GuiMsgMassage{message, circ_id, username}
+	}
 }
 
 #[derive(Debug)]
@@ -908,6 +922,15 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			Messages::Connected(ConnectedMessage::new(circ_id, username))
 		},
 		
+		message_codes::GUI_MSG => {
+			const HEADER_SIZE : usize = 1;
+			let fields = pop_with_usize_len(&message[HEADER_SIZE..], 3);
+			let message = String::from_utf8(fields[0].clone()).unwrap_or_else(|_e|{String::new()});
+			let circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
+			let username = String::from_utf8(fields[2].clone()).unwrap_or_default();
+			Messages::GuiMsg(GuiMsgMassage::new(message, circ_id, username))
+		}
+		
 		_ => {
 			Messages::NotAMessage
 		}
@@ -1060,6 +1083,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		Messages::Connected(_) => {
 			message_codes::CONNECTED
 		},
+		Messages::GuiMsg(_) => {
+			message_codes::GUI_MSG
+		}
 	};
 	serialized.push(header_code);
 	match message {
@@ -1215,6 +1241,9 @@ pub fn serialize_message(message: &Messages) -> Vec<u8>
 		},
 		Messages::Connected(message_spec) => {
 			push_with_custom_len(&mut serialized, &[message_spec.circ_id.to_be_bytes().as_ref(), message_spec.username.as_ref()]);
+		},
+		Messages::GuiMsg(message_spec) => {
+			push_with_custom_len(&mut serialized, &[message_spec.message.as_ref(), message_spec.circ_id.to_be_bytes().as_ref(), message_spec.username.as_ref()]);
 		}
 	}
 	let size: Vec<u8> = serialized.len().to_be_bytes().to_vec();

@@ -118,6 +118,7 @@ impl Client {
 			let message = {
 				Self::read_from_reader(&mut reader).await.unwrap_or_else(|_| NotAMessage)
 			};
+			println!("[GUI] Received message: {:?}", message);
 			match message {
 				NotAMessage => break,
 
@@ -213,6 +214,11 @@ impl Client {
 					};
 					println!("service chose {:?}", service);
 					self.build_circuit(service).await?;
+				}
+				
+				Messages::GuiMsg(msg) => {
+					println!("GUI Msg {:?}", msg);
+					self.send_message(msg.circ_id, &msg.message).await?;
 				}
 
 				_ => {}
@@ -741,6 +747,7 @@ impl Client {
 				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
 			}
 		}
+		println!("[BUILD] done");
 		Ok(())
 	}
 
@@ -810,7 +817,6 @@ impl Client {
 			if ok.status != 1 {
 				return Err(Error::new(ErrorKind::Other, "failed to make circuit"));
 			}
-			self.delete_circuit(hidden_id).await?;
 			return Ok(());
 		}
 		Err(Error::new(ErrorKind::Other, "failed to remove service"))
@@ -961,6 +967,18 @@ impl Client {
 		};
 		if username.is_empty(){
 			username = user.to_string();
+			{
+				let mut guard = self.gui_writer.lock().await;
+				println!("[READER] adding message {} to gui_writer", msg);
+				if let Some(gui_stream) = guard.as_mut() {
+					gui_stream.write_all(
+						&serialize_message(
+							&Messages::GuiMsg(GuiMsgMassage::new(msg.to_string(), circuit_id, user.to_string()))
+						)
+					).await.expect("failed to send message to gui");
+					println!("[READER]message added to gui");
+				}
+			}
 		}
 		println!("[READER] adding message {} to user {}", msg, user);
 		let message = Message::new(msg, username);
@@ -1073,7 +1091,9 @@ impl Client {
 						tokio::time::sleep(Duration::from_secs(5)).await;
 						let _ = this.delete_circuit(service_id).await;
 					}
-				});				return Ok(());
+				});
+				println!("[LINK] done");
+				return Ok(());
 			}
 			self.delete_circuit(circuit_id).await?;
 		}

@@ -463,6 +463,7 @@ impl OniChat {
                 if text.is_empty() { return None; }
                 self.chat.input.clear();
                 // Optimistic local insert
+	            println!("Sending '{}', to id {}", text, id);
                 let time = chrono::Local::now().format("%H:%M").to_string();
                 self.chat.push_msg(id, ChatMessage {
                     from_me: true,

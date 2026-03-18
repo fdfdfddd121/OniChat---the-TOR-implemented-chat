@@ -14,7 +14,9 @@ use tokio::{
     net::TcpStream,
     sync::mpsc,
 };
-use helpers::messageSIR_DESIR::{serialize_message, deserialize_message, Messages, LoginReqMassage, SignupReqMassage, ChangeDetailsReqMessage, GetHiddenServicesMessage, ConnectToMessage};
+use helpers::messageSIR_DESIR::{serialize_message, deserialize_message, Messages, LoginReqMassage, SignupReqMassage, ChangeDetailsReqMessage, GetHiddenServicesMessage, ConnectToMessage, SendMsgMessage, GuiMsgMassage};
+use helpers::messageSIR_DESIR::Messages::GuiMsg;
+use crate::bridge::GuiCmd::SendMsg;
 
 pub const CLIENT_ADDR: &str = "127.0.0.1:40000";
 
@@ -91,7 +93,11 @@ pub fn spawn(
                 let msg = cmd_to_message(cmd);
                 if let Some(msg) = msg {
                     let bytes = serialize_message(&msg);
-                    if writer.write_all(&bytes).await.is_err() { break; }
+	                println!("Sending message to logic {:?}", bytes);
+                    if writer.write_all(&bytes).await.is_err() {
+	                    println!("Failed to send message");
+	                    break;
+                    }
                 }
             }
             drop(evt_tx2);
@@ -102,14 +108,20 @@ pub fn spawn(
             match read_frame(&mut reader).await {
                 Ok(bytes) => {
                     let msg = deserialize_message(bytes);
+	                println!("Received message from logic {:?}", msg);
                     if let Some(evt) = message_to_event(msg) {
-                        if evt_tx.send(evt).is_err() { break; }
+	                    println!("event {:?}", evt);
+                        if evt_tx.send(evt).is_err() {
+	                        println!("Failed to send event");
+	                        break;
+                        }
                     }
                 }
                 Err(_) => {
                     let _ = evt_tx.send(GuiEvent::ClientError(
                         "Lost connection to client.".into()
                     ));
+	                println!("Lost connection to logic");
                     break;
                 }
             }
@@ -160,6 +172,13 @@ fn cmd_to_message(cmd: GuiCmd) -> Option<Messages> {
 	        Some(Messages::ConnectTo(ConnectToMessage {
 		        serv_idx: service_index
 	        })),
+	    
+	    SendMsg {circuit_id, text} =>
+	    Some(GuiMsg(GuiMsgMassage::new(
+		    text,
+		    circuit_id,
+		    String::new()
+		    ))), //client logic doesnt need the username
 
         _ => None,
     }
@@ -209,13 +228,10 @@ fn message_to_event(msg: Messages) -> Option<GuiEvent> {
 		    })
 	    }
 
-        Messages::SendMsg(m) => {
-            // Incoming message from a peer via the circuit
-            // circuit_id is unknown here; the client would need to tag it.
-            // We surface it as circuit 0 for now.
+        GuiMsg(m) => {
             Some(GuiEvent::MsgReceived {
-                circuit_id: 0,
-                sender: String::new(),
+                circuit_id: m.circ_id,
+                sender: m.username,
                 text: m.message,
             })
         }
