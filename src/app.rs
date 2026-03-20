@@ -1,16 +1,17 @@
-use std::sync::Arc;
-
+use iced::widget::container::Appearance;
+use iced::widget::{image, Space};
 use iced::{
-    executor, Application, Command, Element, Length, Subscription, Theme,
-    widget::{
-        button, column, container, row, scrollable, text, text_input,
-        Column, Rule, Space,
-    },
-    alignment, Color,
+	alignment, executor, widget::{
+		button, column, container, row, scrollable, text, text_input,
+		Column, Image, Rule
+	}, Application, Color, Command, Element,
+	Length,
+	Subscription, Theme,
 };
+use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 
-use crate::bridge::{self, GuiCmd, GuiEvent, ServiceInfo};
+use crate::bridge::{self, GuiCmd, GuiEvent};
 use crate::screens::*;
 use crate::theme;
 
@@ -69,120 +70,120 @@ impl Application for OniChat {
     }
 
     fn title(&self) -> String { "OniChat — Secure Messenger".into() }
-    fn theme(&self) -> Theme  { Theme::Light }
+	fn update(&mut self, message: Msg) -> Command<Msg> {
+	    match message {
+	        Msg::Tick => {
+	            // Drain all pending events from the channel each frame
+	            let rx = Arc::clone(&self.evt_rx);
+	            return Command::perform(
+	                async move {
+	                    let mut rx = rx.lock().await;
+	                    let mut events = vec![];
+	                    while let Ok(evt) = rx.try_recv() {
+	                        events.push(evt);
+	                    }
+	                    events
+	                },
+	                |events| {
+	                    // We can only return one Msg; batch via a vec trick.
+	                    // iced 0.10 doesn't have Command::batch for closures,
+	                    // so we smuggle a Vec inside a single Msg.
+	                    Msg::Event(if events.is_empty() {
+	                        GuiEvent::None
+	                    } else {
+	                        GuiEvent::Batch(events)
+	                    })
+	                },
+	            );
+	        }
+	
+	        Msg::Event(GuiEvent::Batch(events)) => {
+	            for evt in events {
+	                let cmd = self.handle_event(evt);
+	                // side-effects only; commands ignored in batch for simplicity
+	                drop(cmd);
+	            }
+	        }
+	
+	        Msg::Event(evt) => { return self.handle_event(evt); }
+	
+	        Msg::DismissError => { self.banner = None; }
+	
+	        Msg::Login(msg) => {
+	            if let Some(cmd) = self.update_login(msg) {
+	                let _ = self.cmd_tx.send(cmd);
+	            }
+	        }
+	
+	        Msg::Chat(msg) => {
+	            match msg {
+	                ChatMsg::GoSettings => { self.screen = Screen::Settings; }
+	                other => {
+	                    if let Some(cmd) = self.update_chat(other) {
+	                        let _ = self.cmd_tx.send(cmd);
+	                    }
+	                }
+	            }
+	        }
+	
+	        Msg::Settings(msg) => {
+	            match msg {
+	                SettingsMsg::Back => { self.screen = Screen::Chat; }
+	                other => {
+	                    if let Some(cmd) = self.update_settings(other) {
+	                        let _ = self.cmd_tx.send(cmd);
+	                    }
+	                }
+	            }
+	        }
+	    }
+	    Command::none()
+	}
 
     // ── Update ────────────────────────────────────────────────────────────────
-
-    fn update(&mut self, message: Msg) -> Command<Msg> {
-        match message {
-            Msg::Tick => {
-                // Drain all pending events from the channel each frame
-                let rx = Arc::clone(&self.evt_rx);
-                return Command::perform(
-                    async move {
-                        let mut rx = rx.lock().await;
-                        let mut events = vec![];
-                        while let Ok(evt) = rx.try_recv() {
-                            events.push(evt);
-                        }
-                        events
-                    },
-                    |events| {
-                        // We can only return one Msg; batch via a vec trick.
-                        // iced 0.10 doesn't have Command::batch for closures,
-                        // so we smuggle a Vec inside a single Msg.
-                        Msg::Event(if events.is_empty() {
-                            GuiEvent::None
-                        } else {
-                            GuiEvent::Batch(events)
-                        })
-                    },
-                );
-            }
-
-            Msg::Event(GuiEvent::Batch(events)) => {
-                for evt in events {
-                    let cmd = self.handle_event(evt);
-                    // side-effects only; commands ignored in batch for simplicity
-                    drop(cmd);
-                }
-            }
-
-            Msg::Event(evt) => { return self.handle_event(evt); }
-
-            Msg::DismissError => { self.banner = None; }
-
-            Msg::Login(msg) => {
-                if let Some(cmd) = self.update_login(msg) {
-                    let _ = self.cmd_tx.send(cmd);
-                }
-            }
-
-            Msg::Chat(msg) => {
-                match msg {
-                    ChatMsg::GoSettings => { self.screen = Screen::Settings; }
-                    other => {
-                        if let Some(cmd) = self.update_chat(other) {
-                            let _ = self.cmd_tx.send(cmd);
-                        }
-                    }
-                }
-            }
-
-            Msg::Settings(msg) => {
-                match msg {
-                    SettingsMsg::Back => { self.screen = Screen::Chat; }
-                    other => {
-                        if let Some(cmd) = self.update_settings(other) {
-                            let _ = self.cmd_tx.send(cmd);
-                        }
-                    }
-                }
-            }
-        }
-        Command::none()
-    }
+	
+	fn view(&self) -> Element<Msg> {
+	    let screen_view: Element<Msg> = match self.screen {
+	        Screen::Login    => self.view_login(),
+	        Screen::Chat     => self.view_chat(),
+	        Screen::Settings => self.view_settings(),
+	    };
+	
+	    // Optional banner at the top
+	    let body: Element<Msg> = if let Some((is_err, msg)) = &self.banner {
+	        let bg = if *is_err { theme::ERROR } else { theme::SUCCESS };
+	        let banner = container(
+	            row![
+	                text(msg.clone()).size(13).style(Color::WHITE),
+	                Space::with_width(Length::Fill),
+	                button(text("ΧⅹⅩXx⨯").size(11))
+	                    .on_press(Msg::DismissError)
+	                    .style(iced::theme::Button::Text),
+	            ]
+	                .padding(10)
+	                .spacing(6)
+	        )
+	            .style(iced::theme::Container::Custom(Box::new(BannerStyle(bg))))
+	            .width(Length::Fill);
+	
+	        column![banner, screen_view].into()
+	    } else {
+	        screen_view
+	    };
+	
+	    body
+	}
 
     // ── Subscription: poll the channel every ~16ms ────────────────────────────
-
-    fn subscription(&self) -> Subscription<Msg> {
-        iced::time::every(std::time::Duration::from_millis(16))
-            .map(|_| Msg::Tick)
-    }
+	
+	fn theme(&self) -> Theme  { Theme::Light }
 
     // ── View ──────────────────────────────────────────────────────────────────
-
-    fn view(&self) -> Element<Msg> {
-        let screen_view: Element<Msg> = match self.screen {
-            Screen::Login    => self.view_login(),
-            Screen::Chat     => self.view_chat(),
-            Screen::Settings => self.view_settings(),
-        };
-
-        // Optional banner at the top
-        let body: Element<Msg> = if let Some((is_err, msg)) = &self.banner {
-            let bg = if *is_err { theme::ERROR } else { theme::SUCCESS };
-            let banner = container(
-                row![
-                    text(msg.clone()).size(13).style(Color::WHITE),
-                    Space::with_width(Length::Fill),
-                    button(text("✕").size(11))
-                        .on_press(Msg::DismissError)
-                        .style(iced::theme::Button::Text),
-                ]
-                    .padding(10)
-                    .spacing(6)
-            )
-                .style(iced::theme::Container::Custom(Box::new(BannerStyle(bg))))
-                .width(Length::Fill);
-
-            column![banner, screen_view].into()
-        } else {
-            screen_view
-        };
-
-        body
-    }
+	
+	fn subscription(&self) -> Subscription<Msg> {
+	    iced::time::every(std::time::Duration::from_millis(16))
+	        .map(|_| Msg::Tick)
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -246,6 +247,11 @@ impl OniChat {
                     text,
                     time,
                 });
+	            if let Some(selected) = self.chat.selected {
+		            if selected != circuit_id {
+			            self.chat.increase_messages(circuit_id);
+		            }
+	            }
             }
             GuiEvent::ChangeOk => {
                 self.settings.status = Some((true, "Details updated successfully!".into()));
@@ -312,6 +318,7 @@ impl OniChat {
         let s = &self.login;
 
         // ── Title ──────────────────────────────────────────────────────────
+	    let logo:Image<image::Handle> = image(image::Handle::from_memory(include_bytes!("../ONI.png").to_vec())).height(Length::Fixed(120.0)).width(Length::Fixed(120.0));
         let title = text("OniChat")
             .size(40)
             .style(theme::ACCENT)
@@ -330,9 +337,9 @@ impl OniChat {
             .padding([9, 0])
             .on_press(Msg::Login(LoginMsg::TabLogin))
             .style(if s.tab == LoginTab::Login {
-                iced::theme::Button::Primary
+	            iced::theme::Button::Custom(Box::new(PrimaryButton))
             } else {
-                iced::theme::Button::Secondary
+	            iced::theme::Button::Custom(Box::new(SecondaryButton))
             });
 
         let tab_reg = button(
@@ -343,9 +350,9 @@ impl OniChat {
             .padding([9, 0])
             .on_press(Msg::Login(LoginMsg::TabRegister))
             .style(if s.tab == LoginTab::Register {
-                iced::theme::Button::Primary
+	            iced::theme::Button::Custom(Box::new(PrimaryButton))
             } else {
-                iced::theme::Button::Secondary
+	            iced::theme::Button::Custom(Box::new(SecondaryButton))
             });
 
         let tabs = row![tab_login, tab_reg].spacing(4);
@@ -376,8 +383,7 @@ impl OniChat {
                     .width(Length::Fill)
                     .padding([13, 0])
                     .on_press(Msg::Login(LoginMsg::SubmitLogin))
-                    .style(iced::theme::Button::Primary);
-
+	                .style(iced::theme::Button::Custom(Box::new(PrimaryButton)));
                 column![user_input, pass_input, Space::with_height(6), submit]
                     .spacing(12).into()
             }
@@ -411,8 +417,7 @@ impl OniChat {
                     .width(Length::Fill)
                     .padding([13, 0])
                     .on_press(Msg::Login(LoginMsg::SubmitRegister))
-                    .style(iced::theme::Button::Primary);
-
+	                .style(iced::theme::Button::Custom(Box::new(PrimaryButton)));
                 column![user_input, pass_input, confirm_input, Space::with_height(6), submit]
                     .spacing(12).into()
             }
@@ -427,7 +432,7 @@ impl OniChat {
 
         // ── Card ───────────────────────────────────────────────────────────
         let card = container(
-            column![title, subtitle, Space::with_height(20),
+            column![logo, title, subtitle, Space::with_height(20),
                     tabs, Rule::horizontal(1), Space::with_height(14),
                     form, error]
                 .spacing(10)
@@ -454,6 +459,7 @@ impl OniChat {
         match msg {
             ChatMsg::Select(id) => {
                 self.chat.selected = Some(id);
+	            self.chat.reset_messages_notif(id);
                 Some(GuiCmd::GetMsgs { circuit_id: id })
             }
             ChatMsg::InputChanged(v) => { self.chat.input = v; None }
@@ -496,28 +502,31 @@ impl OniChat {
 
     fn view_sidebar(&self) -> Element<Msg> {
         // ── Header ─────────────────────────────────────────────────────────
-        let header = column![
+	    let logo:Image<image::Handle> = image(image::Handle::from_memory(include_bytes!("../ONI.png").to_vec())).height(Length::Fixed(120.0)).width(Length::Fixed(120.0));
+	    let header = row![logo,
+		    column![
             text(&self.username).size(15).style(theme::TEXT),
             text("end-to-end encrypted").size(10).style(theme::TEXT_MUTED),
-        ]
-            .spacing(2)
-            .padding([16, 16, 10, 16]);
+		    ].spacing(2)
+	    ]
+	    .spacing(10)
+        .padding([16, 16, 10, 16]);
 
         // ── Action buttons ─────────────────────────────────────────────────
         let new_btn = button(
             row![text("＋").size(13), text("  New Chat").size(13)]
         )
             .on_press(Msg::Chat(ChatMsg::ShowConnect))
-            .style(iced::theme::Button::Primary)
-            .width(Length::Fill)
+	        .style(iced::theme::Button::Custom(Box::new(PrimaryButton)))
+	        .width(Length::Fill)
             .padding([8, 12]);
 
         let settings_btn = button(
             row![text("⚙").size(13), text("  Settings").size(13)]
         )
             .on_press(Msg::Chat(ChatMsg::GoSettings))
-            .style(iced::theme::Button::Text)
-            .width(Length::Fill)
+	        .style(iced::theme::Button::Custom(Box::new(SecondaryButton)))
+	        .width(Length::Fill)
             .padding([8, 12]);
 
         // ── Conversation list ──────────────────────────────────────────────
@@ -535,19 +544,38 @@ impl OniChat {
                 let preview  = conv.messages.last()
                     .map(|m| truncate(&m.text, 26))
                     .unwrap_or_else(|| "No messages yet".into());
-
-                let item = column![
+	            
+	            let badge: Element<'_, Msg> = if conv.new_messages > 0 {
+		            let display = if conv.new_messages > 99 {
+			            "99+".to_string()
+		            }
+		            else {
+			            conv.new_messages.to_string()
+		            };
+		            container(
+			            text(display).size(10).style(iced::theme::Text::Color(Color::WHITE))
+		            ).padding([2, 6]).style(iced::theme::Container::Custom(Box::new(BadgeStyle))).into()
+	            } else {
+		            Space::with_width(Length::Shrink).into()
+	            };
+	            
+                let item =
+                row![
+	                column![
                     text(conv.peer_username.clone()).size(14).style(theme::TEXT),
                     text(preview).size(11).style(theme::TEXT_MUTED),
                 ]
-                    .spacing(2)
-                    .padding([10, 14])
+	                .width(Length::Fill),
+	                badge
+                ]
+	                .align_items(alignment::Alignment::Center)
+	                .padding([10, 14])
                     .width(Length::Fill);
 
                 button(item)
                     .on_press(Msg::Chat(ChatMsg::Select(conv.circuit_id)))
                     .style(if selected {
-                        iced::theme::Button::Primary
+	                    iced::theme::Button::Custom(Box::new(SecondaryButton))
                     } else {
                         iced::theme::Button::Text
                     })
@@ -579,10 +607,10 @@ impl OniChat {
     fn view_messages(&self) -> Element<Msg> {
         // ── No conversation selected ───────────────────────────────────────
         let Some(circuit_id) = self.chat.selected else {
-            return container(
+	        let logo:Image<image::Handle> = image(image::Handle::from_memory(include_bytes!("../ONI.png").to_vec())).height(Length::Fixed(80.0)).width(Length::Fixed(80.0));
+	        return container(
                 column![
-                    text("🔐").size(48)
-                        .horizontal_alignment(alignment::Horizontal::Center),
+	                logo,
                     Space::with_height(12),
                     text("Select a conversation or start a new one.")
                         .size(15).style(theme::TEXT_MUTED)
@@ -673,8 +701,8 @@ impl OniChat {
                     .width(Length::Fill),
                 button(text("Send").size(14))
                     .on_press(Msg::Chat(ChatMsg::Send))
-                    .style(iced::theme::Button::Primary)
-                    .padding([12, 22]),
+				.style(iced::theme::Button::Custom(Box::new(PrimaryButton)))
+	            .padding([12, 22]),
             ]
                 .spacing(8)
                 .align_items(alignment::Alignment::Center)
@@ -695,8 +723,8 @@ impl OniChat {
 
         let refresh = button(text("⟳  Refresh").size(13))
             .on_press(Msg::Chat(ChatMsg::RefreshServices))
-            .style(iced::theme::Button::Secondary)
-            .padding([6, 12]);
+	        .style(iced::theme::Button::Custom(Box::new(SecondaryButton)))
+	        .padding([6, 12]);
 
         let status: Element<Msg> = match &self.chat.connect_status {
             Some(s) => text(s.clone()).size(13).style(theme::TEXT_MUTED).into(),
@@ -720,8 +748,8 @@ impl OniChat {
                         .width(Length::Fill),
                         button(text("Connect").size(13))
                             .on_press(Msg::Chat(ChatMsg::ConnectTo(svc.index)))
-                            .style(iced::theme::Button::Primary)
-                            .padding([7, 16]),
+						.style(iced::theme::Button::Custom(Box::new(PrimaryButton)))
+	                    .padding([7, 16]),
                     ]
                         .align_items(alignment::Alignment::Center)
                         .spacing(8)
@@ -830,8 +858,7 @@ impl OniChat {
             .width(Length::Fill)
             .padding([13, 0])
             .on_press(Msg::Settings(SettingsMsg::Submit))
-            .style(iced::theme::Button::Primary);
-
+	        .style(iced::theme::Button::Custom(Box::new(PrimaryButton)));
         // Security info card
         let info = container(
             column![
@@ -925,12 +952,71 @@ simple_style!(BubbleMeStyle, bg = theme::BUBBLE_ME,     border_r = 14.0, border_
 simple_style!(BubbleThemStyle, bg = theme::BUBBLE_THEM, border_r = 14.0, border_c = theme::BUBBLE_THEM, border_w = 0.0);
 
 struct BannerStyle(Color);
-impl iced::widget::container::StyleSheet for BannerStyle {
+impl container::StyleSheet for BannerStyle {
     type Style = Theme;
-    fn appearance(&self, _: &Theme) -> iced::widget::container::Appearance {
-        iced::widget::container::Appearance {
+    fn appearance(&self, _: &Theme) -> Appearance {
+        Appearance {
             background: Some(self.0.into()),
             ..Default::default()
         }
     }
+}
+
+struct BadgeStyle;
+
+impl container::StyleSheet for BadgeStyle {
+	type Style = Theme;
+	fn appearance(&self, _style: &Self::Style) -> Appearance {
+		Appearance{
+			background: Some(Color::from_rgb8(124, 58,237).into()),
+			border_radius: 10.0.into(),
+			text_color: Some(Color::WHITE),
+			..Default::default()
+		}
+	}
+}
+
+struct SecondaryButton;
+
+impl button::StyleSheet for SecondaryButton {
+	type Style = Theme;
+	
+	fn active(&self, _: &Theme) -> button::Appearance {
+		button::Appearance {
+			background: Some(Color::from_rgb8(42, 47, 55).into()), // #2A2F37
+			border_radius: 8.0.into(),
+			text_color: Color::from_rgb8(229, 231, 235), // #E5E7EB
+			..Default::default()
+		}
+	}
+	
+	fn hovered(&self, _th: &Theme) -> button::Appearance {
+		button::Appearance {
+			background: Some(Color::from_rgb8(167, 139, 250).into()), // ACCENT_LIGHT
+			text_color: Color::WHITE,
+			..self.active(_th)
+		}
+	}
+}
+
+struct PrimaryButton;
+
+impl button::StyleSheet for PrimaryButton {
+	type Style = Theme;
+	
+	fn active(&self, _: &Theme) -> button::Appearance {
+		button::Appearance {
+			background: Some(Color::from_rgb8(124, 58, 237).into()), // #7C3AED
+			border_radius: 8.0.into(),
+			text_color: Color::WHITE,
+			..Default::default()
+		}
+	}
+	
+	fn hovered(&self, _th: &Theme) -> button::Appearance {
+		button::Appearance {
+			background: Some(Color::from_rgb8(167, 139, 250).into()),
+			..self.active(_th)
+		}
+	}
 }

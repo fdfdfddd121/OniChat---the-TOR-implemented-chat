@@ -47,6 +47,7 @@ pub enum LoginMsg {
 pub struct Conversation {
     pub circuit_id:    usize,
     pub peer_username: String,
+	pub new_messages: usize,
     pub messages:      Vec<ChatMessage>,
 }
 
@@ -82,6 +83,7 @@ impl ChatState {
             self.conversations.push(Conversation {
                 circuit_id,
                 peer_username: peer,
+	            new_messages: 0,
                 messages: vec![],
             });
         }
@@ -94,6 +96,16 @@ impl ChatState {
             c.messages.push(msg);
         }
     }
+	pub fn increase_messages(&mut self, circuit_id: usize) {
+		if let Some(c) = self.conversations.iter_mut().find(|c| c.circuit_id == circuit_id) {
+			c.new_messages += 1;
+		}
+	}
+	pub fn reset_messages_notif(&mut self, circuit_id: usize) {
+		if let Some(c) = self.conversations.iter_mut().find(|c| c.circuit_id == circuit_id) {
+			c.new_messages = 0;
+		}
+	}
 }
 
 #[derive(Debug, Clone)]
