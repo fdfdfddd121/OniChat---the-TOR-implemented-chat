@@ -91,18 +91,18 @@ pub enum Messages
 	ChangeDetailsDeny(ChangeDetailsDenyMessage),
 	ConnectTo(ConnectToMessage),
 	Connected(ConnectedMessage),
-	GuiMsg(GuiMsgMassage),
+	GuiMsg(GuiMsgMessage),
 }
 
 #[derive(Debug)]
-pub struct GuiMsgMassage {
+pub struct GuiMsgMessage {
 	pub message: String,
 	pub circ_id: usize,
 	pub username: String,
 }
-impl GuiMsgMassage {
-	pub fn new(message: String, circ_id: usize, username: String) -> GuiMsgMassage {
-		GuiMsgMassage{message, circ_id, username}
+impl GuiMsgMessage {
+	pub fn new(message: String, circ_id: usize, username: String) -> GuiMsgMessage {
+		GuiMsgMessage {message, circ_id, username}
 	}
 }
 
@@ -928,7 +928,7 @@ pub fn deserialize_message(message: Vec<u8>) -> Messages
 			let message = String::from_utf8(fields[0].clone()).unwrap_or_else(|_e|{String::new()});
 			let circ_id = usize::from_be_bytes(fields[1].clone().try_into().unwrap());
 			let username = String::from_utf8(fields[2].clone()).unwrap_or_default();
-			Messages::GuiMsg(GuiMsgMassage::new(message, circ_id, username))
+			Messages::GuiMsg(GuiMsgMessage::new(message, circ_id, username))
 		}
 		
 		_ => {

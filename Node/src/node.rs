@@ -464,20 +464,13 @@ impl Node {
 			}
 		} else {
 			if self.service_table.lock().await.contains_key(&circuit_id.clone()) {
-				self.service_table.lock().await.remove(&circuit_id.clone());
-				let response = OkRemoveService(OkRemoveServiceMessage::new(1, circ_id));
-				{
-					let mut locked_stream = self.get_next_stream(&connection_id).await;
-					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id,Box::new(response))));
-					locked_stream.write_all(&response).await?;
-				}
 				
 				let mut server = TcpStream::connect(SERVER).await?; //add node to server and if return fail end
-				let message = Messages::RemoveHiddenService(remove);
+				let message = Messages::RemoveHiddenService(RemoveHiddenServiceMessage::new(circuit_id,remove.username));
 				server.write_all(serialize_message(&message).as_slice()).await?;
 				let message = Self::read_message(&Arc::new(Mutex::new(server))).await.unwrap_or_else(|| NotAMessage);
 				if let OkRemoveService(ok) = message && ok.status == 1 {
-					self.service_table.lock().await.insert(circuit_id, (circuit_id, connection_id));
+					self.service_table.lock().await.remove(&circuit_id);
 					let response = OkRemoveService(OkRemoveServiceMessage::new(1, circ_id));
 					{
 						let mut locked_stream = self.get_next_stream(&connection_id).await;
@@ -493,7 +486,7 @@ impl Node {
 					}
 				}
 			} else {
-				let response = OkRemoveService(OkRemoveServiceMessage::new(0, circ_id));
+				let response = OkRemoveService(OkRemoveServiceMessage::new(3, circ_id));
 				{
 					let mut locked_stream = self.get_next_stream(&connection_id).await;
 					let response = serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id,Box::new(response))));

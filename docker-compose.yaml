@@ -13,8 +13,6 @@ services:
     container_name: server
     networks:
       - nodenet
-    ports:
-      - "38550:38550"
 
   node1:
     build:

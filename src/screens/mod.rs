@@ -91,6 +91,16 @@ impl ChatState {
         self.show_connect  = false;
         self.connect_status = None;
     }
+	
+	pub fn remove_conv(&mut self, circuit_id: usize) {
+		if !self.conversations.is_empty(){
+			if self.conversations.iter().find(|c| c.circuit_id == circuit_id).is_some() {
+				self.conversations.retain(|c| c.circuit_id != circuit_id);
+				self.selected = None;
+			}
+		}
+	}
+	
     pub fn push_msg(&mut self, circuit_id: usize, msg: ChatMessage) {
         if let Some(c) = self.conversations.iter_mut().find(|c| c.circuit_id == circuit_id) {
             c.messages.push(msg);
@@ -111,6 +121,7 @@ impl ChatState {
 #[derive(Debug, Clone)]
 pub enum ChatMsg {
     Select(usize),
+	Delete(usize),
     InputChanged(String),
     Send,
     ShowConnect,

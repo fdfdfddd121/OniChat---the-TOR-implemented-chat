@@ -228,6 +228,9 @@ impl OniChat {
             GuiEvent::ServicesList(services) => {
                 self.chat.services = services;
             }
+	        GuiEvent::DeleteOk {circuit_id} => {
+		        self.chat.remove_conv(circuit_id);
+	        }
             GuiEvent::ConnectOk { circuit_id, peer } => {
                 self.chat.add_conv(circuit_id, peer);
             }
@@ -457,7 +460,7 @@ impl OniChat {
             ChatMsg::Select(id) => {
                 self.chat.selected = Some(id);
 	            self.chat.reset_messages_notif(id);
-                Some(GuiCmd::GetMsgs { circuit_id: id })
+                None
             }
             ChatMsg::InputChanged(v) => { self.chat.input = v; None }
             ChatMsg::Send => {
@@ -476,6 +479,7 @@ impl OniChat {
                 });
                 Some(GuiCmd::SendMsg { circuit_id: id, text })
             }
+	        ChatMsg::Delete(circuit_id) => {Some(GuiCmd::DeleteConv {circuit_id})}
             ChatMsg::ShowConnect    => { self.chat.show_connect = true;  None }
             ChatMsg::HideConnect    => { self.chat.show_connect = false; None }
             ChatMsg::ConnectTo(idx) => {
@@ -568,16 +572,19 @@ impl OniChat {
 	                .align_y(alignment::Alignment::Center)
 	                .padding([10, 14])
                     .width(Fill);
+	            
+	            let delete = text(" 🗑️ ️").size(24);
 
-                button(item)
+	            container(row![button(item)
                     .on_press(Msg::Chat(ChatMsg::Select(conv.circuit_id)))
-                    .style(if selected {
+                    .style(if !selected {
 	                    secondary_button
                     } else {
 	                    primary_button
                     })
-                    .width(Fill)
-                    .into()
+                    .width(Fill),
+		            button(delete).on_press(Msg::Chat(ChatMsg::Delete(conv.circuit_id))).style(secondary_button).padding([16,4])
+                    ].align_y(alignment::Vertical::Center)).into()
             }).collect();
 
             scrollable(Column::with_children(items).spacing(2))
@@ -724,7 +731,7 @@ impl OniChat {
             .on_press(Msg::Chat(ChatMsg::RefreshServices))
 	        .style(secondary_button)
 	        .padding([6, 12]);
-
+	    
         let status: Element<Msg> = match &self.chat.connect_status {
             Some(s) => text(s.clone()).size(13).style(|_theme|text::Style{color:Some(theme::TEXT_MUTED)}).into(),
             None    => space().height(0).into(),

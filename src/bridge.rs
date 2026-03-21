@@ -1,3 +1,6 @@
+use crate::bridge::GuiCmd::SendMsg;
+use helpers::messageSIR_DESIR::Messages::GuiMsg;
+use helpers::messageSIR_DESIR::{deserialize_message, serialize_message, ChangeDetailsReqMessage, ConnectToMessage, DeleteCircuitMessage, GetHiddenServicesMessage, GuiMsgMessage, LoginReqMassage, Messages, SignupReqMassage};
 /// bridge.rs
 ///
 /// Connects to the Client process on 127.0.0.1:40000.
@@ -10,13 +13,10 @@
 
 use std::io;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    sync::mpsc,
+	io::{AsyncReadExt, AsyncWriteExt},
+	net::TcpStream,
+	sync::mpsc,
 };
-use helpers::messageSIR_DESIR::{serialize_message, deserialize_message, Messages, LoginReqMassage, SignupReqMassage, ChangeDetailsReqMessage, GetHiddenServicesMessage, ConnectToMessage, SendMsgMessage, GuiMsgMassage};
-use helpers::messageSIR_DESIR::Messages::GuiMsg;
-use crate::bridge::GuiCmd::SendMsg;
 
 pub const CLIENT_ADDR: &str = "127.0.0.1:40000";
 
@@ -29,7 +29,7 @@ pub enum GuiCmd {
     GetServices,
     ConnectTo { service_index: usize },
     SendMsg  { circuit_id: usize, text: String },
-    GetMsgs  { circuit_id: usize },
+	DeleteConv {circuit_id: usize},
     ChangeDetails { username: String, password: String, token: String },
     Disconnect,
 }
@@ -45,6 +45,7 @@ pub enum GuiEvent {
     SignupOk  { username: String, token: String },
     SignupDeny { reason: String },
     ServicesList(Vec<ServiceInfo>),
+	DeleteOk { circuit_id: usize },
     ConnectOk  { circuit_id: usize, peer: String },
     ConnectFail(String),
     MsgReceived { circuit_id: usize, sender: String, text: String },
@@ -168,13 +169,15 @@ fn cmd_to_message(cmd: GuiCmd) -> Option<Messages> {
                 token: String::new(),
             })),
 	    
+	    GuiCmd::DeleteConv {circuit_id} => Some(Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id))),
+	    
 	    GuiCmd::ConnectTo { service_index} =>
 	        Some(Messages::ConnectTo(ConnectToMessage {
 		        serv_idx: service_index
 	        })),
 	    
 	    SendMsg {circuit_id, text} =>
-	    Some(GuiMsg(GuiMsgMassage::new(
+	    Some(GuiMsg(GuiMsgMessage::new(
 		    text,
 		    circuit_id,
 		    String::new()
@@ -221,6 +224,10 @@ fn message_to_event(msg: Messages) -> Option<GuiEvent> {
                 .collect();
             Some(GuiEvent::ServicesList(services))
         }
+	    
+	    Messages::DeleteCircuit(m) => {
+		    Some(GuiEvent::DeleteOk {circuit_id: m.circ_id})
+	    }
 	    
 	    Messages::Connected(m) => {
 		    Some(GuiEvent::ConnectOk {

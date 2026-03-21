@@ -1,4 +1,4 @@
-use helpers::messageSIR_DESIR::Messages::{EncryptedPacket, GetHiddenServices, TorWrapper};
+use helpers::messageSIR_DESIR::Messages::{DeleteCircuit, EncryptedPacket, GetHiddenServices, TorWrapper};
 use helpers::AES::KEY_BYTES;
 use helpers::RSA::PublicKey;
 use helpers::{messageSIR_DESIR::Messages::NotAMessage, messageSIR_DESIR::*, Diffie_Hellman, AES, RSA};
@@ -219,6 +219,11 @@ impl Client {
 				Messages::GuiMsg(msg) => {
 					println!("GUI Msg {:?}", msg);
 					self.send_message(msg.circ_id, &msg.message).await?;
+				}
+				
+				Messages::DeleteCircuit(msg) => {
+					println!("DeleteCircuit {:?}", msg);
+					self.delete_circuit(msg.circ_id).await?;
 				}
 
 				_ => {}
@@ -458,14 +463,16 @@ impl Client {
 	}
 
 	async fn send_message(self: &Arc<Self>, circuit_id: usize, message:&str) -> Result<(), Error> {
-		let mut stream = {
-			let conversations = self.conversations.lock().await;
-			let address = conversations.get(&circuit_id).unwrap().clone();
-			TcpStream::connect(&address).await?
-		};
-		let encrypted = self.encrypt_route(circuit_id,Messages::SendMsg(SendMsgMessage::new(message.to_string()))).await?;
-		stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(encrypted))))).await?;
-		self.add_message(circuit_id,message.to_string(), self.username.lock().await.to_string()).await;
+		if self.conversations.lock().await.get(&circuit_id).is_some() {
+			let mut stream = {
+				let conversations = self.conversations.lock().await;
+				let address = conversations.get(&circuit_id).unwrap().clone();
+				TcpStream::connect(&address).await?
+			};
+			let encrypted = self.encrypt_route(circuit_id, Messages::SendMsg(SendMsgMessage::new(message.to_string()))).await?;
+			stream.write_all(&serialize_message(&TorWrapper(TorWrapperMessage::new(circuit_id, Box::from(encrypted))))).await?;
+			self.add_message(circuit_id, message.to_string(), self.username.lock().await.to_string()).await;
+		}
 		Ok(())
 	}
 
@@ -485,28 +492,45 @@ impl Client {
 	}
 
 	async fn delete_circuit(self: &Arc<Self>, circuit_id:usize) -> Result<(), Error> {
-		let mut stream = {
-			let conversations = self.conversations.lock().await;
-			let address = conversations.get(&circuit_id).unwrap().clone();
-			TcpStream::connect(&address).await?
-		};
-		stream.write_all(&*serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id)))).await?;
-		let message = Client::read_from_stream(&mut stream).await.unwrap_or_else(|_e| NotAMessage);
-		if let Messages::OkDeleteCircuit(ok) = message
-		{
-			if ok.status != 1 {
-				println!("can't delete circuit");
-			} else {
-				println!(" circuit deleted");
-				self.circuit_table.lock().await.remove(&circuit_id);
-				self.conversations.lock().await.remove(&circuit_id);
-				if self.hidden_service.lock().await.is_some() && self.hidden_service.lock().await.unwrap() == circuit_id {
-					let mut hidden = self.hidden_service.lock().await;
-					*hidden = None;
+		if self.conversations.lock().await.get(&circuit_id).is_some() {
+			let mut stream = {
+				let conversations = self.conversations.lock().await;
+				let address = conversations.get(&circuit_id).unwrap().clone();
+				TcpStream::connect(&address).await?
+			};
+			stream.write_all(&*serialize_message(&Messages::DeleteCircuit(DeleteCircuitMessage::new(circuit_id)))).await?;
+			let message = Client::read_from_stream(&mut stream).await.unwrap_or_else(|_e| NotAMessage);
+			if let Messages::OkDeleteCircuit(ok) = message
+			{
+				if ok.status != 1 {
+					println!("can't delete circuit");
+				} else {
+					println!(" circuit deleted");
+					self.circuit_table.lock().await.remove(&circuit_id);
+					self.conversations.lock().await.remove(&circuit_id);
+					if self.hidden_service.lock().await.is_some() && self.hidden_service.lock().await.unwrap() == circuit_id {
+						let mut hidden = self.hidden_service.lock().await;
+						*hidden = None;
+					}
+					{
+						println!("got to gui");
+						
+						let mut guard = self.gui_writer.lock().await;
+						
+						if let Some(gui_stream) = guard.as_mut() {
+							gui_stream.write_all(
+								&serialize_message(
+									&DeleteCircuit(DeleteCircuitMessage::new(circuit_id))
+								)
+							).await?;
+						}
+						
+						println!("finished gui ok");
+					}
 				}
+			} else {
+				println!("communication error with node");
 			}
-		} else {
-			println!("communication error with node");
 		}
 		Ok(())
 	}
@@ -939,7 +963,7 @@ impl Client {
 					self.add_message(tor.circ_id, msg.message, String::new()).await;
 				}
 			}
-			else if let Messages::DeleteCircuit(delete) = message {
+			else if let DeleteCircuit(delete) = message {
 				if !self.conversations.lock().await.contains_key(&delete.circ_id) {
 					continue;
 				}
@@ -948,6 +972,21 @@ impl Client {
 				if self.hidden_service.lock().await.is_some() && self.hidden_service.lock().await.unwrap() == delete.circ_id {
 					let mut hidden = self.hidden_service.lock().await;
 					*hidden = None;
+				}
+				{
+					println!("got to gui");
+					
+					let mut guard = self.gui_writer.lock().await;
+					
+					if let Some(gui_stream) = guard.as_mut() {
+						gui_stream.write_all(
+							&serialize_message(
+								&DeleteCircuit(DeleteCircuitMessage::new(delete.circ_id))
+							)
+						).await.expect("failed to write to gui");
+					}
+					
+					println!("finished gui ok");
 				}
 				stream.write_all(&*serialize_message(&Messages::OkDeleteCircuit(OkDeleteCircuitMessage::new(1)))).await.unwrap();
 			}
@@ -973,7 +1012,7 @@ impl Client {
 				if let Some(gui_stream) = guard.as_mut() {
 					gui_stream.write_all(
 						&serialize_message(
-							&Messages::GuiMsg(GuiMsgMassage::new(msg.to_string(), circuit_id, user.to_string()))
+							&Messages::GuiMsg(GuiMsgMessage::new(msg.to_string(), circuit_id, user.to_string()))
 						)
 					).await.expect("failed to send message to gui");
 					println!("[READER]message added to gui");
