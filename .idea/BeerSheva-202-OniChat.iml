@@ -5,6 +5,8 @@
       <sourceFolder url="file://$MODULE_DIR$/Server/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/Client/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/Node/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/helpers/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/Server/target" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>

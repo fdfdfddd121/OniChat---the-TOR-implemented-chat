@@ -1,0 +1,170 @@
+networks:
+  nodenet:
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Docker/Server.Dockerfile
+    environment:
+      - RUST_BACKTRACE=1
+    volumes:
+      - ./data:/app/data
+    container_name: server
+    networks:
+      - nodenet
+    ports:
+      - "38550:38550"
+
+  node1:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    container_name: node1
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  node2:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "MESR"]
+    container_name: node2
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  node3:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "GSR"]
+    container_name: node3
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  node4:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "M"]
+    container_name: node4
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  node5:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "E"]
+    container_name: node5
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  node6:
+    build:
+      context: .
+      dockerfile: Docker/Node.Dockerfile
+    command: ["./node", "SR"]
+    container_name: node6
+    networks:
+      - nodenet
+    environment:
+      - RUST_BACKTRACE=1
+    depends_on:
+      - server
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+
+  client:
+    build:
+      context: .
+      dockerfile: Docker/Client.Dockerfile
+    stdin_open: true
+    tty: true
+    environment:
+      - RUST_BACKTRACE=1
+    container_name: client
+    networks:
+      - nodenet
+    depends_on:
+      - server
+      - node1
+      - node2
+      - node3
+      - node4
+      - node5
+      - node6
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    ports:
+      - "40000:40000"
+
+  client2:
+    build:
+      context: .
+      dockerfile: Docker/Client.Dockerfile
+    stdin_open: true
+    tty: true
+    environment:
+      - RUST_BACKTRACE=1
+    container_name: client2
+    networks:
+      - nodenet
+    depends_on:
+      - server
+      - node1
+      - node2
+      - node3
+      - node4
+      - node5
+      - node6
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    ports:
+      - "40001:40000"

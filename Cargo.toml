@@ -1,9 +1,13 @@
 [package]
 name = "BeerSheva-202-OniChat"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
+iced    = { version = "0.14.0", features = ["tokio", "image"] }
+tokio   = { version = "1",    features = ["full"] }
+chrono  = "0.4"
+helpers = { path = "./helpers" }
 
 [workspace]
-members = [ "Client","Server"]
+members = ["Client", "Server", "Node", "helpers"]
