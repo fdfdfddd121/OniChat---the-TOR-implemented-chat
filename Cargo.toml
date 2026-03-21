@@ -4,10 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-iced    = { version = "0.10", features = ["tokio", "image"] }
+iced    = { version = "0.14.0", features = ["tokio", "image"] }
 tokio   = { version = "1",    features = ["full"] }
 chrono  = "0.4"
-Client  = { path = "./Client" }
 helpers = { path = "./helpers" }
 
 [workspace]

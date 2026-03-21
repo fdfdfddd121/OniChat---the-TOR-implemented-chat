@@ -3,15 +3,13 @@ mod app;
 mod screens;
 mod theme;
 
-use iced::{Application, Settings};
+use crate::app::OniChat;
 
 fn main() -> iced::Result {
-	app::OniChat::run(Settings {
-        window: iced::window::Settings {
-            size: (920, 660),
-            min_size: Some((700, 500)),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
+	iced::application(OniChat::new, OniChat::update, OniChat::view)
+		.title(OniChat::title)
+		.theme(OniChat::theme)
+		.subscription(OniChat::subscription)
+		.resizable(true)
+		.run()
 }
